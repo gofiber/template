@@ -180,8 +180,9 @@ func (e *Engine) lookup(name, kind string) (*exec.Template, error) {
 type viewLoader map[string]string
 
 func (l viewLoader) Resolve(name string) (string, error) {
-	resolved := path.Clean("/" + name)
-	if _, ok := l[resolved]; !ok {
+	cleaned := path.Clean(strings.TrimPrefix(name, "/"))
+	resolved := "/" + cleaned
+	if _, ok := l[resolved]; !ok || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return "", fmt.Errorf("gonja: template %s does not exist", name)
 	}
 	return resolved, nil

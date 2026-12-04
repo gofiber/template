@@ -168,6 +168,12 @@ A single value can be marked as safe in the template with the `safe` filter:
 <div>{{ trustedHTML | safe }}</div>
 ```
 
+gonja v2.10.0 returns the output of `super()` as plain text, so with auto-escape on, a parent block's markup is escaped a second time. Pass it through `safe`; the parent's own variables were escaped when it rendered:
+
+```html
+{% block content %}{{ super() | safe }}<p>more</p>{% endblock %}
+```
+
 ### Security Implications of Disabling Auto-Escape
 
 Disabling auto-escape should be approached with caution. It can expose your application to XSS attacks, where malicious scripts are injected into web pages. Without auto-escaping, there is a risk of rendering harmful HTML or JavaScript from user-supplied data.

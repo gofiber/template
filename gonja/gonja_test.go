@@ -192,6 +192,17 @@ func Test_SafeFilter(t *testing.T) {
 	require.Equal(t, `<b>bold</b>|&lt;b&gt;bold&lt;/b&gt;`, render(t, engine, "safe", map[string]any{"html": "<b>bold</b>"}))
 }
 
+func Test_Super_Safe(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{
+		"parent.gonja": `{% block content %}<b>{{ Title }}</b>{% endblock %}`,
+		"child.gonja":  `{% extends "parent.gonja" %}{% block content %}{{ super() | safe }}<i>child</i>{% endblock %}`,
+	})
+	engine := New(dir, ".gonja")
+
+	require.Equal(t, `<b>&lt;x&gt;</b><i>child</i>`, render(t, engine, "child", map[string]any{"Title": "<x>"}))
+}
+
 func Test_XSS_WithAutoEscapeDisabled(t *testing.T) {
 	t.Parallel()
 	engine := New("./views", ".gonja")
@@ -298,6 +309,8 @@ func Test_Include_StaysInsideViews(t *testing.T) {
 		"views/partial.gonja":           "PARTIAL",
 		"views/parent.gonja":            `{% include "../secret.gonja" %}`,
 		"views/absolute.gonja":          `{% include "/../secret.gonja" %}`,
+		"views/clamped.gonja":           `{% include "../partial.gonja" %}`,
+		"views/clamped_absolute.gonja":  `{% include "/../partial.gonja" %}`,
 		"views/sub/relative.gonja":      `{% include "partial.gonja" %}`,
 		"views/sub/dotdot.gonja":        `{% include "sub/../partial.gonja" %}`,
 		"views/sub/outside_extends.txt": "ignored, wrong extension",
@@ -309,6 +322,11 @@ func Test_Include_StaysInsideViews(t *testing.T) {
 		var buf bytes.Buffer
 		require.ErrorContains(t, engine.Render(&buf, name, nil), "secret.gonja does not exist", name)
 		require.NotContains(t, buf.String(), "SECRET")
+	}
+	for _, name := range []string{"clamped", "clamped_absolute"} {
+		var buf bytes.Buffer
+		require.ErrorContains(t, engine.Render(&buf, name, nil), "partial.gonja does not exist", name)
+		require.NotContains(t, buf.String(), "PARTIAL")
 	}
 	require.Equal(t, "PARTIAL", render(t, engine, "sub/relative", nil))
 	require.Equal(t, "PARTIAL", render(t, engine, "sub/dotdot", nil))
@@ -333,8 +351,10 @@ func Test_ViewLoader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/dir/b.gonja", resolved)
 
-	_, err = loader.Resolve("../../a.gonja/../etc/passwd")
-	require.EqualError(t, err, "gonja: template ../../a.gonja/../etc/passwd does not exist")
+	for _, name := range []string{"../../a.gonja/../etc/passwd", "../a.gonja", "/../a.gonja", "dir/../../a.gonja", "..", "/"} {
+		_, err = loader.Resolve(name)
+		require.EqualError(t, err, "gonja: template "+name+" does not exist")
+	}
 
 	reader, err := loader.Read("dir/b.gonja")
 	require.NoError(t, err)
