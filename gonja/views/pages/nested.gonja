@@ -1,0 +1,2 @@
+{% include "partials/header.gonja" %}
+<p>{{ Title }}</p>
