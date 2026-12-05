@@ -1,0 +1,3 @@
+{% extends "ancestor.gonja" %}
+
+{% block content %}{{ greeting }}{% endblock %}
