@@ -4,7 +4,7 @@ on:
             - master
             - main
         paths:
-            - 'gonja/**'
+            - 'jinja/**'
             - '*.go'
             - 'go.mod'
             - 'go.sum'
@@ -12,12 +12,12 @@ on:
         branches:
             - '*'
         paths:
-            - 'gonja/**'
+            - 'jinja/**'
             - '*.go'
             - 'go.mod'
             - 'go.sum'
     workflow_dispatch:
-name: Tests Gonja
+name: Tests Jinja
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -44,11 +44,11 @@ jobs:
                 with:
                     go-version: '${{ matrix.go-version }}'
                     check-latest: true
-                    cache-dependency-path: gonja/go.sum
+                    cache-dependency-path: jinja/go.sum
             -   name: Run Test
                 uses: gofiber/.github/.github/actions/gotestsum@main
                 with:
-                    working-directory: ./gonja
+                    working-directory: ./jinja
                     packages: ./...
                     rerun-fails: '2'
                     args: -race -count=1

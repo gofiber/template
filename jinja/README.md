@@ -1,41 +1,41 @@
 ---
-id: gonja
-title: Gonja
+id: jinja
+title: Jinja
 ---
 
-![Release](https://img.shields.io/github/v/tag/gofiber/template?filter=gonja*)
+![Release](https://img.shields.io/github/v/tag/gofiber/template?filter=jinja*)
 [![Discord](https://img.shields.io/discord/704680098577514527?style=flat&label=%F0%9F%92%AC%20discord&color=00ACD7)](https://gofiber.io/discord)
-![Test](https://github.com/gofiber/template/workflows/Tests%20Gonja/badge.svg)
+![Test](https://github.com/gofiber/template/workflows/Tests%20Jinja/badge.svg)
 
-Gonja is a pure Go implementation of the [Jinja](https://jinja.palletsprojects.com/) template engine, created by [NikolaLohinski](https://github.com/nikolalohinski/gonja). To see the original syntax documentation please [click here](https://jinja.palletsprojects.com/en/stable/templates/), and see gonja's [documentation](https://github.com/nikolalohinski/gonja/tree/master/docs) for the filters, tests and functions it implements.
+Jinja is a template engine rendered by [gonja](https://github.com/nikolalohinski/gonja), a pure Go implementation of [Jinja](https://jinja.palletsprojects.com/) created by NikolaLohinski. To see the original syntax documentation please [click here](https://jinja.palletsprojects.com/en/stable/templates/), and see gonja's [documentation](https://github.com/nikolalohinski/gonja/tree/master/docs) for the filters, tests and functions it implements.
 
 ## Installation
 
 Go version support: We only support the latest two versions of Go. Visit https://go.dev/doc/devel/release for more information.
 
 ```
-go get github.com/gofiber/template/gonja
+go get github.com/gofiber/template/jinja
 ```
 
 ## Basic Example
 
-_**./views/index.gonja**_
+_**./views/index.jinja**_
 ```html
-{% include "partials/header.gonja" %}
+{% include "partials/header.jinja" %}
 
 <h1>{{ Title }}</h1>
 
-{% include "partials/footer.gonja" %}
+{% include "partials/footer.jinja" %}
 ```
-_**./views/partials/header.gonja**_
+_**./views/partials/header.jinja**_
 ```html
 <h2>Header</h2>
 ```
-_**./views/partials/footer.gonja**_
+_**./views/partials/footer.jinja**_
 ```html
 <h2>Footer</h2>
 ```
-_**./views/layouts/main.gonja**_
+_**./views/layouts/main.jinja**_
 ```html
 <!DOCTYPE html>
 <html>
@@ -58,15 +58,15 @@ import (
 	"log"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/template/gonja"
+	"github.com/gofiber/template/jinja"
 )
 
 func main() {
 	// Create a new engine
-	engine := gonja.New("./views", ".gonja")
+	engine := jinja.New("./views", ".jinja")
 
 	// Or from an embedded system
-	// engine := gonja.NewFileSystem(http.Dir("./views"), ".gonja")
+	// engine := jinja.NewFileSystem(http.Dir("./views"), ".jinja")
 
 	// Pass the engine to the Views
 	app := fiber.New(fiber.Config{
@@ -93,7 +93,7 @@ func main() {
 
 ### Template names in `include`, `extends` and `import`
 
-Names are resolved from the views directory, as Jinja does, whichever template they are written in: `{% include "partials/header.gonja" %}` reads `./views/partials/header.gonja` from `./views/pages/about.gonja` too. A name that would leave the views directory, such as `../config.gonja`, is not found.
+Names are resolved from the views directory, as Jinja does, whichever template they are written in: `{% include "partials/header.jinja" %}` reads `./views/partials/header.jinja` from `./views/pages/about.jinja` too. A name that would leave the views directory, such as `../config.jinja`, is not found.
 
 ### Using an embedded file system
 
@@ -109,7 +109,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	engine := gonja.NewFileSystem(http.FS(views), ".gonja")
+	engine := jinja.NewFileSystem(http.FS(views), ".jinja")
 
 	app := fiber.New(fiber.Config{
 		Views: engine,
@@ -124,7 +124,7 @@ func main() {
 Functions are global functions in the templates, called by name:
 
 ```go
-engine := gonja.New("./views", ".gonja")
+engine := jinja.New("./views", ".jinja")
 
 engine.AddFunc("isAdmin", func(user string) bool {
 	return user == "admin"
@@ -158,7 +158,7 @@ The layout receives the rendered template already escaped, so `{{ embed }}` is n
 Auto-escaping can be disabled if necessary, using the `SetAutoEscape` method. The templates are loaded again with the new setting on the next render.
 
 ```go
-engine := gonja.New("./views", ".gonja")
+engine := jinja.New("./views", ".jinja")
 engine.SetAutoEscape(false)
 ```
 

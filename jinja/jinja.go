@@ -1,4 +1,4 @@
-package gonja
+package jinja
 
 import (
 	"fmt"
@@ -112,7 +112,7 @@ func (e *Engine) Load() error {
 	for key := range files {
 		tmpl, err := exec.NewTemplate(key, cfg, files, env)
 		if err != nil {
-			return fmt.Errorf("gonja: %w", err)
+			return fmt.Errorf("jinja: %w", err)
 		}
 		name := strings.TrimSuffix(strings.TrimPrefix(key, "/"), e.Extension)
 		e.Templates[name] = tmpl
@@ -149,7 +149,7 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 	if !hasLayout {
 		rendered, err := tmpl.ExecuteToBytes(exec.NewContext(core.AcquireViewContext(binding)))
 		if err != nil {
-			return fmt.Errorf("gonja: %w", err)
+			return fmt.Errorf("jinja: %w", err)
 		}
 		_, err = out.Write(rendered)
 		return err
@@ -158,12 +158,12 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 	bind := core.NewViewContext(binding, 1)
 	parsed, err := tmpl.ExecuteToString(exec.NewContext(bind))
 	if err != nil {
-		return fmt.Errorf("gonja: %w", err)
+		return fmt.Errorf("jinja: %w", err)
 	}
 	bind[layoutName] = exec.AsSafeValue(parsed)
 	rendered, err := lay.ExecuteToBytes(exec.NewContext(bind))
 	if err != nil {
-		return fmt.Errorf("gonja: %w", err)
+		return fmt.Errorf("jinja: %w", err)
 	}
 	_, err = out.Write(rendered)
 	return err
@@ -183,7 +183,7 @@ func (l viewLoader) Resolve(name string) (string, error) {
 	cleaned := path.Clean(strings.TrimPrefix(name, "/"))
 	resolved := "/" + cleaned
 	if _, ok := l[resolved]; !ok || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("gonja: template %s does not exist", name)
+		return "", fmt.Errorf("jinja: template %s does not exist", name)
 	}
 	return resolved, nil
 }

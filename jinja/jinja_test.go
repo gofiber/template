@@ -1,4 +1,4 @@
-package gonja
+package jinja
 
 import (
 	"bytes"
@@ -59,7 +59,7 @@ func writeViews(t *testing.T, files map[string]string) string {
 
 func Test_Render(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.NoError(t, engine.Load())
 
 	require.Equal(t, `<h2>Header</h2><h1>Hello, World!</h1><h2>Footer</h2>`, render(t, engine, "index", map[string]any{"Title": helloWorld}))
@@ -70,13 +70,13 @@ func Test_Render(t *testing.T) {
 
 func Test_Render_LoadsOnFirstUse(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.Equal(t, `<h1>Hello</h1>`, render(t, engine, "simple", map[string]any{"Title": hello}))
 }
 
 func Test_Layout(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	engine.Debug(true)
 	require.NoError(t, engine.Load())
 
@@ -87,10 +87,10 @@ func Test_Layout(t *testing.T) {
 func Test_Layout_CustomName(t *testing.T) {
 	t.Parallel()
 	dir := writeViews(t, map[string]string{
-		"page.gonja":   `<p>{{ Title }}</p>`,
-		"layout.gonja": `<main>{{ content }}</main>`,
+		"page.jinja":   `<p>{{ Title }}</p>`,
+		"layout.jinja": `<main>{{ content }}</main>`,
 	})
-	engine := New(dir, ".gonja")
+	engine := New(dir, ".jinja")
 	engine.Layout("content")
 
 	require.Equal(t, `<main><p>x</p></main>`, render(t, engine, "page", map[string]any{"Title": "x"}, "layout"))
@@ -98,7 +98,7 @@ func Test_Layout_CustomName(t *testing.T) {
 
 func Test_Invalid_Template_And_Layout(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.NoError(t, engine.Load())
 
 	var buf bytes.Buffer
@@ -109,7 +109,7 @@ func Test_Invalid_Template_And_Layout(t *testing.T) {
 
 func Test_Load_MissingDirectory(t *testing.T) {
 	t.Parallel()
-	engine := New(filepath.Join(t.TempDir(), "missing"), ".gonja")
+	engine := New(filepath.Join(t.TempDir(), "missing"), ".jinja")
 	require.Error(t, engine.Load())
 
 	var buf bytes.Buffer
@@ -118,7 +118,7 @@ func Test_Load_MissingDirectory(t *testing.T) {
 
 func Test_FileSystem(t *testing.T) {
 	t.Parallel()
-	engine := NewFileSystem(http.Dir("./views"), ".gonja")
+	engine := NewFileSystem(http.Dir("./views"), ".jinja")
 	require.NoError(t, engine.Load())
 
 	require.Equal(t, expectLayout, render(t, engine, "index", map[string]any{"Title": helloWorld}, "layouts/main"))
@@ -128,7 +128,7 @@ func Test_EmbedFileSystem(t *testing.T) {
 	t.Parallel()
 	views, err := fs.Sub(viewsAssets, "views")
 	require.NoError(t, err)
-	engine := NewFileSystem(http.FS(views), ".gonja")
+	engine := NewFileSystem(http.FS(views), ".jinja")
 	require.NoError(t, engine.Load())
 
 	require.Equal(t, `<h1>Hello World! from ancestor</h1>`, render(t, engine, "descendant", map[string]any{"greeting": "World"}))
@@ -137,7 +137,7 @@ func Test_EmbedFileSystem(t *testing.T) {
 
 func Test_AddFunc(t *testing.T) {
 	t.Parallel()
-	engine := NewFileSystem(http.Dir("./views"), ".gonja")
+	engine := NewFileSystem(http.Dir("./views"), ".jinja")
 	engine.AddFunc("isAdmin", func(user string) bool { return user == admin })
 	require.NoError(t, engine.Load())
 
@@ -149,8 +149,8 @@ func Test_AddFunc(t *testing.T) {
 
 func Test_AddFuncMap(t *testing.T) {
 	t.Parallel()
-	dir := writeViews(t, map[string]string{"func_map.gonja": `<h2>{{ lower(Var1) }}</h2><p>{{ upper(Var2) }}</p>`})
-	engine := New(dir, ".gonja")
+	dir := writeViews(t, map[string]string{"func_map.jinja": `<h2>{{ lower(Var1) }}</h2><p>{{ upper(Var2) }}</p>`})
+	engine := New(dir, ".jinja")
 	engine.AddFuncMap(map[string]any{"lower": strings.ToLower, "upper": strings.ToUpper})
 	require.NoError(t, engine.Load())
 
@@ -161,7 +161,7 @@ func Test_AddFuncMap(t *testing.T) {
 
 func Test_Binding_Types(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.NoError(t, engine.Load())
 
 	require.Equal(t, `<h1>custom</h1>`, render(t, engine, "simple", customMap{"Title": "custom"}))
@@ -176,7 +176,7 @@ func Test_Binding_Types(t *testing.T) {
 
 func Test_XSS(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.NoError(t, engine.Load())
 
 	require.Equal(t,
@@ -186,8 +186,8 @@ func Test_XSS(t *testing.T) {
 
 func Test_SafeFilter(t *testing.T) {
 	t.Parallel()
-	dir := writeViews(t, map[string]string{"safe.gonja": `{{ html | safe }}|{{ html }}`})
-	engine := New(dir, ".gonja")
+	dir := writeViews(t, map[string]string{"safe.jinja": `{{ html | safe }}|{{ html }}`})
+	engine := New(dir, ".jinja")
 
 	require.Equal(t, `<b>bold</b>|&lt;b&gt;bold&lt;/b&gt;`, render(t, engine, "safe", map[string]any{"html": "<b>bold</b>"}))
 }
@@ -195,17 +195,17 @@ func Test_SafeFilter(t *testing.T) {
 func Test_Super_Safe(t *testing.T) {
 	t.Parallel()
 	dir := writeViews(t, map[string]string{
-		"parent.gonja": `{% block content %}<b>{{ Title }}</b>{% endblock %}`,
-		"child.gonja":  `{% extends "parent.gonja" %}{% block content %}{{ super() | safe }}<i>child</i>{% endblock %}`,
+		"parent.jinja": `{% block content %}<b>{{ Title }}</b>{% endblock %}`,
+		"child.jinja":  `{% extends "parent.jinja" %}{% block content %}{{ super() | safe }}<i>child</i>{% endblock %}`,
 	})
-	engine := New(dir, ".gonja")
+	engine := New(dir, ".jinja")
 
 	require.Equal(t, `<b>&lt;x&gt;</b><i>child</i>`, render(t, engine, "child", map[string]any{"Title": "<x>"}))
 }
 
 func Test_XSS_WithAutoEscapeDisabled(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	engine.SetAutoEscape(false)
 	require.NoError(t, engine.Load())
 
@@ -216,7 +216,7 @@ func Test_XSS_WithAutoEscapeDisabled(t *testing.T) {
 
 func Test_SetAutoEscape_AfterLoad(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.NoError(t, engine.Load())
 	binding := map[string]any{"Title": "<b>"}
 
@@ -229,54 +229,54 @@ func Test_SetAutoEscape_AfterLoad(t *testing.T) {
 
 func Test_Delims(t *testing.T) {
 	t.Parallel()
-	dir := writeViews(t, map[string]string{"delims.gonja": `<h1>[[ Title ]]</h1>{{ Title }}`})
-	engine := New(dir, ".gonja")
+	dir := writeViews(t, map[string]string{"delims.jinja": `<h1>[[ Title ]]</h1>{{ Title }}`})
+	engine := New(dir, ".jinja")
 	engine.Delims("[[", "]]")
 	require.NoError(t, engine.Load())
 
 	require.Equal(t, `<h1>Hello</h1>{{ Title }}`, render(t, engine, "delims", map[string]any{"Title": hello}))
 
-	defaults := New(dir, ".gonja")
+	defaults := New(dir, ".jinja")
 	defaults.Delims("", "")
 	require.Equal(t, `<h1>[[ Title ]]</h1>Hello`, render(t, defaults, "delims", map[string]any{"Title": hello}))
 }
 
 func Test_Reload(t *testing.T) {
 	t.Parallel()
-	dir := writeViews(t, map[string]string{"reload.gonja": "before reload"})
-	engine := New(dir, ".gonja")
+	dir := writeViews(t, map[string]string{"reload.jinja": "before reload"})
+	engine := New(dir, ".jinja")
 	engine.Reload(true)
 	require.NoError(t, engine.Load())
 	require.Equal(t, "before reload", render(t, engine, "reload", nil))
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "reload.gonja"), []byte("after reload"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "reload.jinja"), []byte("after reload"), 0o600))
 	require.Equal(t, "after reload", render(t, engine, "reload", nil))
 }
 
 func Test_Load_Retry(t *testing.T) {
 	t.Parallel()
-	dir := writeViews(t, map[string]string{"index.gonja": `{% if %}`})
-	engine := New(dir, ".gonja")
+	dir := writeViews(t, map[string]string{"index.jinja": `{% if %}`})
+	engine := New(dir, ".jinja")
 	require.Error(t, engine.Load())
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.gonja"), []byte(`OK-{{ Title }}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.jinja"), []byte(`OK-{{ Title }}`), 0o600))
 	require.Equal(t, "OK-1", render(t, engine, "index", map[string]any{"Title": "1"}))
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.gonja"), []byte(`{% if %}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.jinja"), []byte(`{% if %}`), 0o600))
 	require.Error(t, engine.Load())
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.gonja"), []byte(`OK-{{ Title }}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.jinja"), []byte(`OK-{{ Title }}`), 0o600))
 	require.Equal(t, "OK-2", render(t, engine, "index", map[string]any{"Title": "2"}))
 }
 
 func Test_Render_Failure_Writes_Nothing(t *testing.T) {
 	t.Parallel()
 	dir := writeViews(t, map[string]string{
-		"boom.gonja":   `PREFIX-{{ boom() }}-SUFFIX`,
-		"page.gonja":   `<p>ok</p>`,
-		"layout.gonja": `LAYOUT-{{ embed }}-{{ boom() }}`,
+		"boom.jinja":   `PREFIX-{{ boom() }}-SUFFIX`,
+		"page.jinja":   `<p>ok</p>`,
+		"layout.jinja": `LAYOUT-{{ embed }}-{{ boom() }}`,
 	})
-	engine := New(dir, ".gonja")
+	engine := New(dir, ".jinja")
 	engine.AddFunc("boom", func() (string, error) { return "", errors.New("kaboom") })
 	require.NoError(t, engine.Load())
 
@@ -295,7 +295,7 @@ func (failingWriter) Write([]byte) (int, error) {
 
 func Test_Render_WriterError(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	require.NoError(t, engine.Load())
 
 	require.ErrorIs(t, engine.Render(failingWriter{}, "simple", nil), io.ErrClosedPipe)
@@ -305,27 +305,27 @@ func Test_Render_WriterError(t *testing.T) {
 func Test_Include_StaysInsideViews(t *testing.T) {
 	t.Parallel()
 	root := writeViews(t, map[string]string{
-		"secret.gonja":                  "SECRET",
-		"views/partial.gonja":           "PARTIAL",
-		"views/parent.gonja":            `{% include "../secret.gonja" %}`,
-		"views/absolute.gonja":          `{% include "/../secret.gonja" %}`,
-		"views/clamped.gonja":           `{% include "../partial.gonja" %}`,
-		"views/clamped_absolute.gonja":  `{% include "/../partial.gonja" %}`,
-		"views/sub/relative.gonja":      `{% include "partial.gonja" %}`,
-		"views/sub/dotdot.gonja":        `{% include "sub/../partial.gonja" %}`,
+		"secret.jinja":                  "SECRET",
+		"views/partial.jinja":           "PARTIAL",
+		"views/parent.jinja":            `{% include "../secret.jinja" %}`,
+		"views/absolute.jinja":          `{% include "/../secret.jinja" %}`,
+		"views/clamped.jinja":           `{% include "../partial.jinja" %}`,
+		"views/clamped_absolute.jinja":  `{% include "/../partial.jinja" %}`,
+		"views/sub/relative.jinja":      `{% include "partial.jinja" %}`,
+		"views/sub/dotdot.jinja":        `{% include "sub/../partial.jinja" %}`,
 		"views/sub/outside_extends.txt": "ignored, wrong extension",
 	})
-	engine := New(filepath.Join(root, "views"), ".gonja")
+	engine := New(filepath.Join(root, "views"), ".jinja")
 	require.NoError(t, engine.Load())
 
 	for _, name := range []string{"parent", "absolute"} {
 		var buf bytes.Buffer
-		require.ErrorContains(t, engine.Render(&buf, name, nil), "secret.gonja does not exist", name)
+		require.ErrorContains(t, engine.Render(&buf, name, nil), "secret.jinja does not exist", name)
 		require.NotContains(t, buf.String(), "SECRET")
 	}
 	for _, name := range []string{"clamped", "clamped_absolute"} {
 		var buf bytes.Buffer
-		require.ErrorContains(t, engine.Render(&buf, name, nil), "partial.gonja does not exist", name)
+		require.ErrorContains(t, engine.Render(&buf, name, nil), "partial.jinja does not exist", name)
 		require.NotContains(t, buf.String(), "PARTIAL")
 	}
 	require.Equal(t, "PARTIAL", render(t, engine, "sub/relative", nil))
@@ -334,45 +334,45 @@ func Test_Include_StaysInsideViews(t *testing.T) {
 
 func Test_Extends_Missing_FailsLoad(t *testing.T) {
 	t.Parallel()
-	dir := writeViews(t, map[string]string{"child.gonja": `{% extends "../outside.gonja" %}`})
-	engine := New(dir, ".gonja")
-	require.ErrorContains(t, engine.Load(), "outside.gonja does not exist")
+	dir := writeViews(t, map[string]string{"child.jinja": `{% extends "../outside.jinja" %}`})
+	engine := New(dir, ".jinja")
+	require.ErrorContains(t, engine.Load(), "outside.jinja does not exist")
 }
 
 func Test_ViewLoader(t *testing.T) {
 	t.Parallel()
-	loader := viewLoader{"/a.gonja": "A", "/dir/b.gonja": "B"}
+	loader := viewLoader{"/a.jinja": "A", "/dir/b.jinja": "B"}
 
-	resolved, err := loader.Resolve("dir/../a.gonja")
+	resolved, err := loader.Resolve("dir/../a.jinja")
 	require.NoError(t, err)
-	require.Equal(t, "/a.gonja", resolved)
+	require.Equal(t, "/a.jinja", resolved)
 
-	resolved, err = loader.Resolve("/dir/b.gonja")
+	resolved, err = loader.Resolve("/dir/b.jinja")
 	require.NoError(t, err)
-	require.Equal(t, "/dir/b.gonja", resolved)
+	require.Equal(t, "/dir/b.jinja", resolved)
 
-	for _, name := range []string{"../../a.gonja/../etc/passwd", "../a.gonja", "/../a.gonja", "dir/../../a.gonja", "..", "/"} {
+	for _, name := range []string{"../../a.jinja/../etc/passwd", "../a.jinja", "/../a.jinja", "dir/../../a.jinja", "..", "/"} {
 		_, err = loader.Resolve(name)
-		require.EqualError(t, err, "gonja: template "+name+" does not exist")
+		require.EqualError(t, err, "jinja: template "+name+" does not exist")
 	}
 
-	reader, err := loader.Read("dir/b.gonja")
+	reader, err := loader.Read("dir/b.jinja")
 	require.NoError(t, err)
 	content, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	require.Equal(t, "B", string(content))
 
-	_, err = loader.Read("missing.gonja")
+	_, err = loader.Read("missing.jinja")
 	require.Error(t, err)
 
-	inherited, err := loader.Inherit("dir/b.gonja")
+	inherited, err := loader.Inherit("dir/b.jinja")
 	require.NoError(t, err)
 	require.Equal(t, loader, inherited)
 }
 
 func Test_Render_Concurrent(t *testing.T) {
 	t.Parallel()
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	engine.AddFunc("isAdmin", func(user string) bool { return user == admin })
 	require.NoError(t, engine.Load())
 
@@ -398,10 +398,10 @@ func Test_Render_Concurrent(t *testing.T) {
 func Test_Render_Reentrant(t *testing.T) {
 	t.Parallel()
 	dir := writeViews(t, map[string]string{
-		"outer.gonja": `X{{ inner() }}Y`,
-		"child.gonja": `[{{ Title }}]`,
+		"outer.jinja": `X{{ inner() }}Y`,
+		"child.jinja": `[{{ Title }}]`,
 	})
-	engine := New(dir, ".gonja")
+	engine := New(dir, ".jinja")
 	engine.AddFunc("inner", func() (string, error) {
 		var buf bytes.Buffer
 		if err := engine.Render(&buf, "child", map[string]any{"Title": "C"}); err != nil {
@@ -429,10 +429,10 @@ func Test_Render_Reentrant(t *testing.T) {
 	}
 }
 
-func Benchmark_Gonja(b *testing.B) {
+func Benchmark_Jinja(b *testing.B) {
 	expectSimple := `<h1>Hello, World!</h1>`
 	expectExtended := `<!DOCTYPE html><html><head><title>Main</title></head><body><h2>Header</h2><h1>Hello, Admin!</h1><h2>Footer</h2></body></html>`
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	engine.AddFunc("isAdmin", func(user string) bool { return user == admin })
 	require.NoError(b, engine.Load())
 
@@ -477,10 +477,10 @@ func Benchmark_Gonja(b *testing.B) {
 	})
 }
 
-func Benchmark_Gonja_Parallel(b *testing.B) {
+func Benchmark_Jinja_Parallel(b *testing.B) {
 	expectSimple := `<h1>Hello, Parallel!</h1>`
 	expectExtended := `<!DOCTYPE html><html><head><title>Main</title></head><body><h2>Header</h2><h1>Hello, Admin!</h1><h2>Footer</h2></body></html>`
-	engine := New("./views", ".gonja")
+	engine := New("./views", ".jinja")
 	engine.AddFunc("isAdmin", func(user string) bool { return user == admin })
 	require.NoError(b, engine.Load())
 

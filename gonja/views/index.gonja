@@ -1,3 +1,0 @@
-{% include "partials/header.gonja" %}
-<h1>{{ Title }}</h1>
-{% include "partials/footer.gonja" %}

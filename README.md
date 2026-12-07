@@ -30,10 +30,10 @@ This package provides universal methods to use multiple template engines with th
 - [ace](./ace/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Ace%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-ace.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a> 
 - [amber](./amber/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Amber%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-amber.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
 - [django](./django/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Django%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-django.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a> 
-- [gonja](./gonja/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Gonja%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-gonja.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
 - [handlebars](./handlebars/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Handlebars%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-handlebars.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
 - [html](./html/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Html%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-html.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/> </a>
 - [jet](./jet/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Jet%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-jet.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
+- [jinja](./jinja/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Jinja%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-jinja.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
 - [mustache](./mustache/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Mustache%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-mustache.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
 - [pug](./pug/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Pug%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-pug.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
 - [slim](./slim/README.md) <a href="https://github.com/gofiber/template/actions?query=workflow%3A%22Tests+Slim%22"> <img src="https://img.shields.io/github/actions/workflow/status/gofiber/template/test-slim.yml?branch=master&label=%F0%9F%A7%AA%20&style=flat&color=75C46B"/></a>
@@ -121,10 +121,10 @@ To view more specific examples, you could visit each engine folder to learn more
 - [ace](./ace/README.md)
 - [amber](./amber/README.md)
 - [django](./django/README.md)
-- [gonja](./gonja/README.md)
 - [handlebars](./handlebars/README.md)
 - [html](./html/README.md)
 - [jet](./jet/README.md)
+- [jinja](./jinja/README.md)
 - [mustache](./mustache/README.md)
 - [pug](./pug/README.md)
 - [slim](./slim/README.md)

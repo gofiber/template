@@ -1,4 +1,4 @@
-module github.com/gofiber/template/gonja
+module github.com/gofiber/template/jinja
 
 go 1.26.0
 
