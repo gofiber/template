@@ -65,7 +65,7 @@ func main() {
 	// Create a new engine
 	engine := jinja.New("./views", ".jinja")
 
-	// Or from an embedded system
+	// Or from a file system (see "Using an embedded file system" below for embed.FS)
 	// engine := jinja.NewFileSystem(http.Dir("./views"), ".jinja")
 
 	// Pass the engine to the Views
