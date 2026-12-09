@@ -155,7 +155,7 @@ When you create a new instance of the `Engine`, auto-escape is **enabled by defa
 
 The layout receives the rendered template already escaped, so `{{ embed }}` is not escaped a second time.
 
-gonja v2.10.0 escapes only string values ([gonja#131](https://github.com/NikolaLohinski/gonja/issues/131)). Lists, maps, `[]byte` and `fmt.Stringer` values are printed unescaped, so pass user input as strings, loop over the items, or use the `e` filter:
+gonja v2.10.0 escapes only string values ([gonja#131](https://github.com/NikolaLohinski/gonja/issues/131)). Lists, maps, `[]byte` and `fmt.Stringer` values are printed unescaped, so pass user input as strings or use the `e` filter:
 
 ```html
 {{ tags | e }}
