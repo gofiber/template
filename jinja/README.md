@@ -95,6 +95,8 @@ func main() {
 
 Names are resolved from the views directory, as Jinja does, whichever template they are written in: `{% include "partials/header.jinja" %}` reads `./views/partials/header.jinja` from `./views/pages/about.jinja` too. A name that would leave the views directory, such as `../config.jinja`, is not found.
 
+In a template that `extends` another, write `{% import %}` and `{% from ... import %}` inside the block that uses them. gonja v2.10.0 does not pass a top-level import on to the blocks.
+
 ### Using an embedded file system
 
 Point `NewFileSystem` at the directory that holds the templates, for example with `fs.Sub`:
@@ -152,6 +154,12 @@ engine.Delims("[[", "]]")
 When you create a new instance of the `Engine`, auto-escape is **enabled by default**. This setting automatically escapes output, providing a critical security measure against Cross-Site Scripting (XSS) attacks.
 
 The layout receives the rendered template already escaped, so `{{ embed }}` is not escaped a second time.
+
+gonja v2.10.0 escapes only string values ([gonja#131](https://github.com/NikolaLohinski/gonja/issues/131)). Lists, maps, `[]byte` and `fmt.Stringer` values are printed unescaped, so pass user input as strings, loop over the items, or use the `e` filter:
+
+```html
+{{ tags | e }}
+```
 
 ### Disabling Auto-Escape
 
