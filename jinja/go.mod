@@ -3,7 +3,7 @@ module github.com/gofiber/template/jinja
 go 1.26.0
 
 require (
-	github.com/gofiber/template/v2 v2.1.8
+	github.com/gofiber/template/v2 v2.2.0
 	github.com/nikolalohinski/gonja/v2 v2.10.0
 	github.com/stretchr/testify v1.12.1
 )
