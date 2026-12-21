@@ -77,6 +77,6 @@ jobs:
             # core is the root module, not a subdirectory: it keeps unprefixed
             # tags and needs its own config instead of the {{MODULE}} template.
             - name: Run release drafter
-              uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7
+              uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7 # v8.0.0
               with:
                   config-name: ${{ matrix.package == 'core' && 'release-drafter-core.yml' || 'file:release-drafter-parsed.yml' }}
