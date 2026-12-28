@@ -96,4 +96,4 @@ func main() {
 
 ## Partials
 
-`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the working directory.
+`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the directory the app was in when it loaded the templates. Absolute names work too.

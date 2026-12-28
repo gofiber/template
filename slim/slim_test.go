@@ -507,3 +507,30 @@ func Test_Include_Working_Directory(t *testing.T) {
 		require.Equal(t, "<div><p>"+want+"</p></div>", trim(buf.String()), name)
 	}
 }
+
+// deniedFS refuses to open one file, like a file without read permission.
+type deniedFS struct {
+	http.FileSystem
+	name string
+}
+
+func (d deniedFS) Open(name string) (http.File, error) {
+	if name == d.name {
+		return nil, &os.PathError{Op: "open", Path: "/srv/app" + name, Err: os.ErrPermission}
+	}
+	return d.FileSystem.Open(name)
+}
+
+// The file of the same name below the working directory must not stand in for it.
+func Test_Include_Unreadable(t *testing.T) {
+	t.Parallel()
+
+	views := fstest.MapFS{"index.slim": {Data: []byte(`== render("views/simple.slim")`)}}
+	engine := NewFileSystem(deniedFS{http.FS(views), "/views/simple.slim"}, ".slim")
+
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "index", map[string]any{"Title": "wrong file"}))
+	require.Contains(t, buf.String(), os.ErrPermission.Error())
+	require.NotContains(t, buf.String(), "wrong file")
+	require.NotContains(t, buf.String(), "/srv/app")
+}

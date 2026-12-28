@@ -31,18 +31,33 @@ func (v viewFS) Open(name string) (fs.File, error) {
 		if v.files == nil {
 			view = v.abs(view)
 		}
-		if buf, err := core.ReadFile(filepath.ToSlash(view), v.files); err == nil {
+		buf, err := core.ReadFile(filepath.ToSlash(view), v.files)
+		if err == nil {
 			return source{bytes.NewReader(buf)}, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, withoutPath(name, err)
 		}
 	}
 	// go-slim drops the leading slash of an absolute name.
 	for _, file := range []string{v.abs(name), "/" + name} {
-		if buf, err := os.ReadFile(file); err == nil { // #nosec G304 -- the name comes from a template
+		buf, err := os.ReadFile(file) // #nosec G304 -- the name comes from a template
+		if err == nil {
 			return source{bytes.NewReader(buf)}, nil
 		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, withoutPath(name, err)
+		}
 	}
-	// go-slim prints the error into the page, so it leaves the server's path out.
-	return nil, &fs.PathError{Op: "render", Path: name, Err: fs.ErrNotExist}
+	return nil, withoutPath(name, fs.ErrNotExist)
+}
+
+// withoutPath leaves the server's path out: go-slim prints the error into the page.
+func withoutPath(name string, err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pathErr.Err
+	}
+	return &fs.PathError{Op: "render", Path: name, Err: err}
 }
 
 func (v viewFS) abs(file string) string {
