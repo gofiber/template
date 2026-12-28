@@ -2,19 +2,36 @@ package mustache
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
 type customMap map[string]interface{}
+
+type namedKey string
+
+// loadViews returns an engine serving the given name -> source templates.
+func loadViews(tb testing.TB, views map[string]string) *Engine {
+	tb.Helper()
+	dir := tb.TempDir()
+	for name, body := range views {
+		require.NoError(tb, os.WriteFile(filepath.Join(dir, name+".mustache"), []byte(body), 0o600))
+	}
+	engine := New(dir, ".mustache")
+	require.NoError(tb, engine.Load())
+	return engine
+}
 
 func trim(str string) string {
 	trimmed := strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(str, " "))
@@ -241,6 +258,29 @@ func Test_Layout(t *testing.T) {
 	require.Equal(t, expect, result)
 }
 
+func Test_Layout_Binding(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{Name}}`,
+		"layout": `{{Name}}[{{{embed}}}]`,
+	})
+
+	for name, binding := range map[string]any{
+		"struct":         struct{ Name string }{"n"},
+		"struct pointer": &struct{ Name string }{"n"},
+		"any keys":       map[any]any{"Name": "n"},
+		"named keys":     map[namedKey]any{"Name": "n"},
+		"embed key":      map[string]any{"Name": "n", "embed": "user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			require.NoError(t, engine.Render(&buf, "page", binding, "layout"))
+			require.Equal(t, "n[n]", buf.String())
+		})
+	}
+}
+
 func Test_Empty_Layout(t *testing.T) {
 	t.Parallel()
 	engine := New("./views", ".mustache")
@@ -298,6 +338,65 @@ func Test_Reload(t *testing.T) {
 	require.Equal(t, expect, result)
 }
 
+func Test_Reload_FailureKeepsTemplates(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{"page": `ok`})
+	engine.Reload(true)
+
+	broken := filepath.Join(engine.Directory, "broken.mustache")
+	require.NoError(t, os.WriteFile(broken, []byte(`{{#open}}`), 0o600))
+	require.ErrorContains(t, engine.Render(io.Discard, "page", nil), "broken")
+
+	// A render already past its reload check still finds the last good set.
+	require.Contains(t, engine.Templates, "page")
+}
+
+func Test_Render_NestedInLambda(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{#widget}}{{/widget}}`,
+		"layout": `{{#widget}}{{/widget}}[{{{embed}}}]`,
+		"inner":  `inner`,
+	})
+	engine.Reload(true)
+
+	binding := map[string]any{
+		"widget": func(string, func(string) (string, error)) (string, error) {
+			var buf bytes.Buffer
+			err := engine.Render(&buf, "inner", nil)
+			return buf.String(), err
+		},
+	}
+
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- engine.Render(&buf, "page", binding, "layout") }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		require.Equal(t, "inner[inner]", buf.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("nested render deadlocked")
+	}
+}
+
+func Test_AddFunc(t *testing.T) {
+	t.Parallel()
+	for name, engine := range map[string]*Engine{
+		"New":           New("./views", ".mustache"),
+		"NewFileSystem": NewFileSystem(http.Dir("./views"), ".mustache"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.NotPanics(t, func() {
+				engine.AddFunc("one", strings.ToUpper)
+				engine.AddFuncMap(map[string]any{"two": strings.ToLower})
+			})
+			require.Len(t, engine.FuncMap(), 2)
+		})
+	}
+}
+
 func Benchmark_Mustache(b *testing.B) {
 	expectSimple := `<h1>Hello, World!</h1>`
 	engine := New("./views", ".mustache")
@@ -327,6 +426,24 @@ func Benchmark_Mustache(b *testing.B) {
 			require.Equal(bb, expectSimple, trim(buf.String()))
 		}
 	})
+}
+
+func Benchmark_Mustache_Layout(b *testing.B) {
+	engine := loadViews(b, map[string]string{
+		"page":   strings.Repeat("x", 4096) + `{{key0}}`,
+		"layout": `<title>{{key0}}</title>{{{embed}}}`,
+	})
+	binding := make(map[string]any, 10)
+	for i := range 10 {
+		binding["key"+strconv.Itoa(i)] = "value"
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := engine.Render(io.Discard, "page", binding, "layout"); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func Benchmark_Mustache_Parallel(b *testing.B) {

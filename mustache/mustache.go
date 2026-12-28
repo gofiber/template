@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -40,6 +41,7 @@ func New(directory, extension string) *Engine {
 			Directory:  directory,
 			Extension:  extension,
 			LayoutName: "embed",
+			Funcmap:    make(map[string]any),
 		},
 	}
 	return engine
@@ -60,6 +62,7 @@ func NewFileSystemPartials(fs http.FileSystem, extension string, partialsFS http
 
 			Extension:  extension,
 			LayoutName: "embed",
+			Funcmap:    make(map[string]any),
 		},
 	}
 	return engine
@@ -72,7 +75,6 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = make(map[string]*mustache.Template)
 
 	// Every template doubles as a partial, so read the whole tree before parsing.
 	var partials []source
@@ -121,14 +123,17 @@ func (e *Engine) Load() error {
 		return err
 	}
 
+	loaded := make(map[string]*mustache.Template, len(templates))
 	for _, src := range templates {
-		e.Templates[src.name] = parsed[src.name]
+		loaded[src.name] = parsed[src.name]
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", src.name)
 		}
 	}
 
-	// A load that failed leaves Loaded unset, so the next render retries.
+	// A load that failed leaves Loaded unset, so the next render retries, and
+	// keeps the previous templates for renders already under way.
+	e.Templates = loaded
 	e.Loaded = true
 	return nil
 }
@@ -264,31 +269,54 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		}
 	}
 
-	// A mustache template is immutable once parsed, so renders share the lock.
-	e.Mutex.RLock()
-	defer e.Mutex.RUnlock()
+	hasLayout := len(layout) > 0 && layout[0] != ""
 
+	// Parsed templates are immutable, so they execute without the lock and a
+	// lambda may itself call Render.
+	e.Mutex.RLock()
 	tmpl := e.Templates[name]
+	var lay *mustache.Template
+	if hasLayout {
+		lay = e.Templates[layout[0]]
+	}
+	layoutName := e.LayoutName
+	e.Mutex.RUnlock()
+
 	if tmpl == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
-
-	if len(layout) > 0 && layout[0] != "" {
-		lay := e.Templates[layout[0]]
-		if lay == nil {
-			return fmt.Errorf("render: layout %s does not exist", layout[0])
-		}
-
-		buf := bytebufferpool.Get()
-		defer bytebufferpool.Put(buf)
-		if err := tmpl.FRender(buf, binding); err != nil {
-			return err
-		}
-
-		// Our own context: the embed key must not land in the caller's map.
-		bind := core.NewViewContext(binding, 1)
-		bind[e.LayoutName] = buf.String()
-		return lay.FRender(out, bind)
+	binding = viewContext(binding)
+	if !hasLayout {
+		return tmpl.FRender(out, binding)
 	}
-	return tmpl.FRender(out, binding)
+	if lay == nil {
+		return fmt.Errorf("render: layout %s does not exist", layout[0])
+	}
+
+	buf := bytebufferpool.Get()
+	defer bytebufferpool.Put(buf)
+	if err := tmpl.FRender(buf, binding); err != nil {
+		return err
+	}
+
+	// Contexts are searched in order, so the page wins over a user value of the
+	// same name. buf outlives the render, so the page is not copied.
+	embed := map[string]string{layoutName: utils.UnsafeString(buf.B)}
+	return lay.FRender(out, embed, binding)
+}
+
+// viewContext converts maps keyed by a named string type, which mustache cannot
+// look names up in. Any other binding is returned as is.
+func viewContext(binding any) any {
+	typ := reflect.TypeOf(binding)
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ == nil || typ.Kind() != reflect.Map {
+		return binding
+	}
+	if key := typ.Key(); key.Kind() != reflect.String || key == reflect.TypeFor[string]() {
+		return binding
+	}
+	return core.NewViewContext(binding, 0)
 }
