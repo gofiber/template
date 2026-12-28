@@ -511,3 +511,17 @@ func Test_Reload_Failure_Keeps_Templates(t *testing.T) {
 	require.Error(t, engine.Render(&bytes.Buffer{}, "index", nil))
 	require.Same(t, loaded, engine.Templates)
 }
+
+func Test_Symlinked_Directory(t *testing.T) {
+	t.Parallel()
+
+	dir := writeViews(t, map[string]string{"release/index.jet": `index`})
+	views := filepath.Join(dir, "views")
+	if err := os.Symlink(filepath.Join(dir, "release"), views); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".jet").Render(&buf, "index", nil))
+	require.Equal(t, "index", buf.String())
+}

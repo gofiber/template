@@ -163,7 +163,12 @@ func (e *Engine) Load() error {
 	}
 
 	if _, ok := loader.(*jet.InMemLoader); ok {
-		if err := filepath.Walk(e.Directory, walkFn); err != nil {
+		root := e.Directory
+		if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// Walk follows a symlink only if the path ends in a separator.
+			root += string(filepath.Separator)
+		}
+		if err := filepath.Walk(root, walkFn); err != nil {
 			return err
 		}
 	}
