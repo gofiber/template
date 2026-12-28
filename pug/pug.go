@@ -22,7 +22,7 @@ type Engine struct {
 	//  templates
 	Templates *template.Template
 	// pristine is never executed - an executed set cannot be cloned. pool
-	// recycles the layout-render clones and their escape work.
+	// recycles the layoutRender clones and their escape work.
 	pristine *template.Template
 	pool     *sync.Pool
 }
@@ -62,6 +62,29 @@ func layoutUnexpected() (string, error) {
 	return "", errors.New("layoutName called unexpectedly")
 }
 
+// layoutRender is a clone whose layout function is bound once and reads the
+// current render from here.
+type layoutRender struct {
+	set        *template.Template
+	layoutName string
+	page       *template.Template
+	out        io.Writer
+	binding    any
+}
+
+// embed is the layout function. The page is unset while it executes, because a
+// page that embeds itself would recurse without end.
+func (r *layoutRender) embed() (string, error) {
+	page := r.page
+	if page == nil {
+		return "", errors.New("layout embedded recursively")
+	}
+	r.page = nil
+	err := page.Execute(r.out, r.binding)
+	r.page = page
+	return "", err
+}
+
 // Load parses the templates to the engine.
 func (e *Engine) Load() error {
 	// race safe
@@ -69,11 +92,15 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = template.New(e.Directory)
+	// Built aside, so a failed load never exposes a half-filled set to a running
+	// render. No template can be named "/", so none replaces the root.
+	templates := template.New("/")
 
 	// Set template settings
-	e.Templates.Delims(e.Left, e.Right)
-	e.Templates.Funcs(e.Funcmap)
+	templates.Delims(e.Left, e.Right)
+	// Layout may have renamed the layout function; one the user registered wins.
+	templates.Funcs(map[string]any{e.LayoutName: layoutUnexpected})
+	templates.Funcs(e.Funcmap)
 
 	walkFn := func(path string, info os.FileInfo, err error) error {
 		// Return error if exist
@@ -103,43 +130,95 @@ func (e *Engine) Load() error {
 
 		// Create new template associated with the current one
 		// This enable use to invoke other templates {{ template .. }}
-		var pug string
-		if e.FileSystem != nil {
-			pug, err = jade.ParseWithFileSystem(path, buf, e.FileSystem)
-		} else {
-			pug, err = jade.Parse(path, buf)
-		}
+		pug, err := compile(path, buf, e.FileSystem)
 		if err != nil {
 			return err
 		}
-		_, err = e.Templates.New(name).Parse(hpp.PrPrint(pug))
-		if err != nil {
-			return err
+		tmpl := templates.New(name)
+		if _, err = tmpl.Parse(prettyPrint(pug)); err != nil {
+			// hpp breaks lines at tags inside quoted strings too; the markup it
+			// was given may still parse.
+			if _, rawErr := tmpl.Parse(pug); rawErr != nil {
+				return err
+			}
 		}
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
 		}
-		return err
+		return nil
 	}
 
 	var err error
 	if e.FileSystem != nil {
 		err = core.Walk(e.FileSystem, e.Directory, walkFn)
 	} else {
-		err = filepath.Walk(e.Directory, walkFn)
+		root := e.Directory
+		if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// Walk follows a symlink only if the path ends in a separator.
+			root += string(filepath.Separator)
+		}
+		err = filepath.Walk(root, walkFn)
 	}
 	if err != nil {
 		return err
 	}
-	if e.pristine, err = e.Templates.Clone(); err != nil {
+	pristine, err := templates.Clone()
+	if err != nil {
 		return err
 	}
-	e.pool = &sync.Pool{}
+	e.Templates, e.pristine, e.pool = templates, pristine, &sync.Pool{}
 
 	// A load that failed leaves Loaded unset, so the next render retries.
 	e.Loaded = true
 	return nil
+}
+
+// compile turns pug into html/template source. jade panics on some templates,
+// which has to fail the load rather than the process.
+func compile(path string, src []byte, fs http.FileSystem) (out string, err error) { //nolint:nonamedreturns // set by the deferred recover
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("failed to compile %s: %v", path, r)
+		}
+	}()
+	if fs != nil {
+		return jade.ParseWithFileSystem(path, src, includeFS{fs})
+	}
+	return jade.Parse(path, src)
+}
+
+// prettyPrint indents markup. hpp panics when more tags are closed than opened,
+// as in a footer partial; such markup is returned as it is.
+func prettyPrint(markup string) (out string) { //nolint:nonamedreturns // set by the deferred recover
+	defer func() {
+		if recover() != nil {
+			out = markup
+		}
+	}()
+	return hpp.PrPrint(markup)
+}
+
+// includeFS resolves includes without an extension. jade looks for those on
+// disk, even when it reads from a file system.
+type includeFS struct {
+	http.FileSystem
+}
+
+// Open opens name, or name.jade or name.pug if name has no extension.
+func (fs includeFS) Open(name string) (http.File, error) {
+	file, err := fs.FileSystem.Open(name)
+	if err == nil {
+		return file, nil
+	}
+	if errors.Is(err, os.ErrNotExist) && filepath.Ext(name) == "" {
+		for _, ext := range []string{".jade", ".pug"} {
+			if file, extErr := fs.FileSystem.Open(name + ext); extErr == nil {
+				return file, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("failed to open include: %w", err)
 }
 
 // Render will render the template by name
@@ -159,54 +238,43 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 	e.Mutex.RUnlock()
 
 	if len(layout) > 0 && layout[0] != "" {
-		// The embed closure holds this render's writer, so it goes into a private clone.
+		// The layout function writes to this render's writer, so it needs a private clone.
 		if pristine == nil {
 			pristine = templates
 		}
-		// A pooled set always gets this render's closure before executing.
-		var set *template.Template
+		var render *layoutRender
 		if pool != nil {
-			if pooled, ok := pool.Get().(*template.Template); ok {
-				set = pooled
+			if pooled, ok := pool.Get().(*layoutRender); ok && pooled.layoutName == layoutName {
+				render = pooled
 			}
 		}
-		if set == nil {
-			var cerr error
-			if set, cerr = pristine.Clone(); cerr != nil {
-				return fmt.Errorf("render: %w", cerr)
+		if render == nil {
+			set, err := pristine.Clone()
+			if err != nil {
+				return fmt.Errorf("render: %w", err)
 			}
+			render = &layoutRender{set: set, layoutName: layoutName}
+			set.Funcs(map[string]any{layoutName: render.embed})
 		}
 		if pool != nil {
-			// The closure holds this render's writer; the sentinel replaces it in the pool.
+			// The pool must not keep this render's writer and binding alive.
 			defer func() {
-				set.Funcs(map[string]any{layoutName: layoutUnexpected})
-				pool.Put(set)
+				render.page, render.out, render.binding = nil, nil, nil
+				pool.Put(render)
 			}()
 		}
 
-		tmpl := set.Lookup(name)
-		if tmpl == nil {
+		render.page = render.set.Lookup(name)
+		if render.page == nil {
 			return fmt.Errorf("render: template %s does not exist", name)
 		}
 
-		lay := set.Lookup(layout[0])
+		lay := render.set.Lookup(layout[0])
 		if lay == nil {
 			return fmt.Errorf("render: layout %s does not exist", layout[0])
 		}
 
-		// A self-embedding page would recurse without end through the func map.
-		var embedded bool
-		set.Funcs(map[string]any{
-			layoutName: func() (string, error) {
-				if embedded {
-					return "", errors.New("layout embedded recursively")
-				}
-				embedded = true
-				err := tmpl.Execute(out, binding)
-				embedded = false
-				return "", err
-			},
-		})
+		render.out, render.binding = out, binding
 		return lay.Execute(out, binding)
 	}
 

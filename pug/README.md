@@ -35,6 +35,10 @@ _**./views/partials/footer.pug**_
 ```html
 h2 Footer
 ```
+_**./views/partials/meta.pug**_
+```html
+meta(name="viewport" content="width=device-width, initial-scale=1")
+```
 _**./views/layouts/main.pug**_
 ```html
 doctype html
@@ -89,3 +93,7 @@ func main() {
 }
 
 ```
+
+## Custom delimiters
+
+`Delims` only applies to actions written directly in the template text, such as `<% .Name %>`. Pug syntax like `#{.Name}`, `if` and `each` always compiles to `{{ }}` and does not work with custom delimiters.

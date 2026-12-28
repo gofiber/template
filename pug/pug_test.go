@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -524,4 +525,142 @@ func Test_Layout_Concurrent_Rename(t *testing.T) {
 	for _, err := range errs {
 		require.NoError(t, err)
 	}
+}
+
+// writeViews writes the given templates into a fresh directory and returns it.
+func writeViews(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), admin)
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	return dir
+}
+
+//nolint:paralleltest // t.Chdir does not work in parallel tests
+func Test_Template_Named_Like_Directory(t *testing.T) {
+	views := map[string]string{"a.pug": "p A", "admin.pug": "p ADMIN", "zed.pug": "p ZED"}
+	dir := writeViews(t, views)
+	t.Chdir(filepath.Dir(dir))
+	engine := New(admin, ".pug")
+
+	for file, source := range views {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, strings.TrimSuffix(file, ".pug"), nil))
+		require.Equal(t, "<p>"+strings.TrimPrefix(source, "p ")+"</p>", trim(buf.String()))
+	}
+}
+
+func Test_Layout_Renamed(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"page.pug": "p P", "layout.pug": "div\n  | {{content}}"})
+
+	engine := New(dir, ".pug")
+	engine.Layout("content")
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", nil, "layout"))
+	require.Equal(t, "<div><p>P</p></div>", trim(buf.String()))
+	require.Error(t, engine.Render(&buf, "layout", nil))
+
+	// A function registered under the new name still wins outside layout renders.
+	engine = New(dir, ".pug")
+	engine.Layout("content")
+	engine.AddFunc("content", func() string { return "CUSTOM" })
+	buf.Reset()
+	require.NoError(t, engine.Render(&buf, "layout", nil))
+	require.Contains(t, buf.String(), "CUSTOM")
+}
+
+func Test_Include_Without_Extension(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{
+		"page.pug":          "extends base\nblock body\n  include partials/note",
+		"base.pug":          "div\n  block body",
+		"partials/note.pug": "p N",
+	})
+
+	for _, engine := range []*Engine{
+		New(dir, ".pug"),
+		NewFileSystem(http.Dir(dir), ".pug"),
+		NewFileSystem(http.FS(os.DirFS(dir)), ".pug"),
+	} {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, "page", nil))
+		require.Equal(t, "<div><p>N</p></div>", trim(buf.String()))
+	}
+}
+
+func Test_Load_Markup_Formatter_Rejects(t *testing.T) {
+	t.Parallel()
+	engine := New(writeViews(t, map[string]string{
+		// Loaded on its own, footer closes a tag it never opened.
+		"header.pug": "<main>",
+		"footer.pug": "</main>",
+		"page.pug":   "include header.pug\np P\ninclude footer.pug",
+		// The formatter breaks lines at tags, even inside a quoted string.
+		"string.pug": `p #{html "<div>"}`,
+	}), ".pug")
+
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", nil))
+	require.Equal(t, "<main><p>P</p></main>", trim(buf.String()))
+
+	buf.Reset()
+	require.NoError(t, engine.Render(&buf, "string", nil))
+	require.Equal(t, "<p>&lt;div&gt;</p>", trim(buf.String()))
+}
+
+func Test_Load_Compiler_Panic(t *testing.T) {
+	t.Parallel()
+	engine := New(writeViews(t, map[string]string{
+		"form.pug": "input(checked=false, disabled=true)",
+	}), ".pug")
+
+	require.ErrorContains(t, engine.Load(), "form.pug")
+}
+
+func Test_Failed_Reload_Keeps_Templates(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"broken.pug": "p B", "page.pug": "p P"})
+	engine := New(dir, ".pug")
+	require.NoError(t, engine.Load())
+
+	// Renders already past the reload check still look their template up here.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.pug"), []byte("p= nope"), 0o600))
+	engine.Reload(true)
+	require.Error(t, engine.Render(&bytes.Buffer{}, "page", nil))
+	require.NotNil(t, engine.Templates.Lookup("page"))
+}
+
+func Test_Layout_Reuse(t *testing.T) {
+	t.Parallel()
+	engine := New(writeViews(t, map[string]string{
+		"page.pug":    "p= .",
+		"layout.pug":  "div\n  | {{embed}}{{embed}}",
+		"renamed.pug": "main\n  | {{body}}",
+	}), ".pug")
+	engine.AddFunc("body", layoutUnexpected)
+
+	// Two renders in a row reuse a pooled clone; a new layout name must not.
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", "1", "layout"))
+	require.NoError(t, engine.Render(&buf, "page", "2", "layout"))
+	engine.Layout("body")
+	require.NoError(t, engine.Render(&buf, "page", "3", "renamed"))
+	require.Equal(t, "<div><p>1</p><p>1</p></div><div><p>2</p><p>2</p></div><main><p>3</p></main>", trim(buf.String()))
+}
+
+func Test_Symlinked_Directory(t *testing.T) {
+	t.Parallel()
+	release := writeViews(t, map[string]string{"index.pug": "p I"})
+	views := filepath.Join(filepath.Dir(release), "views")
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".pug").Render(&buf, "index", nil))
+	require.Equal(t, "<p>I</p>", trim(buf.String()))
 }
