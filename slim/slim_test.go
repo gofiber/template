@@ -2,6 +2,7 @@ package slim
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattn/go-slim"
+	"github.com/mattn/go-slim/vm"
 )
 
 func trim(str string) string {
@@ -551,4 +553,52 @@ func Test_Symlinked_Views(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, New(views, ".slim").Render(&buf, "index", nil))
 	require.Equal(t, "<p>ok</p>", trim(buf.String()))
+}
+
+// A partial is found among the views whatever its extension.
+func Test_Include_Extension(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{"index.slim": `== render("partials/note.txt")`, "partials/note.txt": `p note`}
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "partials"), 0o750))
+	for name, body := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+
+	for _, engine := range []*Engine{New(dir, ".slim"), memViews(files)} {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, "index", nil))
+		require.Equal(t, "<div><p>note</p></div>", trim(buf.String()))
+	}
+}
+
+// A custom renderer reaches go-slim's render through the VM. Run with -race.
+func Test_Custom_Renderer_Include(t *testing.T) {
+	t.Parallel()
+
+	engine := memViews(map[string]string{"index.slim": "widget:", "partial.slim": "b = Title"})
+	require.NoError(t, engine.Load())
+	engine.Templates["index"].RegisterRenderer("widget", func(_ io.Writer, _ *slim.Node, v *vm.VM) error {
+		val, _ := v.Get("render")
+		render, ok := val.(func(string) error)
+		if !ok {
+			return errors.New("no render function")
+		}
+		return render("partial.slim")
+	})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			var buf bytes.Buffer
+			if err := engine.Render(&buf, "index", customMap{"Title": "x"}); err != nil {
+				t.Error(err)
+			}
+			if got := trim(buf.String()); got != "<b>x</b>" {
+				t.Errorf("got %s", got)
+			}
+		})
+	}
+	wg.Wait()
 }

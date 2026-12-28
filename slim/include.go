@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
 	"sync"
 
+	core "github.com/gofiber/template/v2"
 	"github.com/mattn/go-slim"
 	"github.com/mattn/go-slim/vm"
 )
@@ -24,8 +26,10 @@ const maxIncludeDepth = 1000
 // go-slim caches includes on the running template, so that one can't be shared.
 // Each render borrows a runner instead, which keeps its includes parsed.
 type includer struct {
-	workDir string
-	funcs   slim.Funcs
+	directory string
+	fs        http.FileSystem
+	workDir   string
+	funcs     slim.Funcs
 	// loaded views by path relative to the views root, read-only after Load
 	views map[string][]byte
 	// name given to render -> *partial, so each one is resolved and read once
@@ -45,11 +49,16 @@ type runner struct {
 	tmpl *slim.Template
 	// source of the template go-slim is about to open
 	src   []byte
-	page  string
+	page  *partial
 	depth int
 }
 
-func (i *includer) execute(out io.Writer, page string, binding any) error {
+func (i *includer) execute(out io.Writer, name string, binding any) error {
+	page, err := i.resolve(name)
+	if err != nil {
+		return err
+	}
+
 	r, ok := i.runners.Get().(*runner)
 	if !ok {
 		// Only a renderer gets to see the VM, so a lone custom tag starts the page.
@@ -64,7 +73,7 @@ func (i *includer) execute(out io.Writer, page string, binding any) error {
 	}
 
 	r.page, r.depth = page, 0
-	err := r.tmpl.Execute(out, binding)
+	err = r.tmpl.Execute(out, binding)
 	i.runners.Put(r)
 	return err
 }
@@ -92,8 +101,8 @@ func (r *runner) start(_ io.Writer, _ *slim.Node, v *vm.VM) error {
 		return nil, err
 	})
 
-	r.src = r.views[r.page]
-	return render("views/" + r.page)
+	r.src = r.page.src
+	return render(r.page.key)
 }
 
 // resolve finds an include among the views first, then below the working directory.
@@ -107,7 +116,7 @@ func (i *includer) resolve(name string) (*partial, error) {
 	view := path.Clean(filepath.ToSlash(name))
 	inc := &partial{key: "views/" + view}
 	var ok bool
-	if inc.src, ok = i.views[view]; !ok {
+	if inc.src, ok = i.readView(view); !ok {
 		file := name
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(i.workDir, file)
@@ -124,6 +133,23 @@ func (i *includer) resolve(name string) (*partial, error) {
 	}
 	i.partials.Store(name, inc)
 	return inc, nil
+}
+
+// readView returns a loaded view, or a file beside them with another extension.
+func (i *includer) readView(view string) ([]byte, bool) {
+	if src, ok := i.views[view]; ok {
+		return src, true
+	}
+	if !fs.ValidPath(view) {
+		return nil, false
+	}
+
+	file := filepath.Join(i.directory, view)
+	if i.fs != nil {
+		file = path.Join(i.directory, view)
+	}
+	src, err := core.ReadFile(file, i.fs)
+	return src, err == nil
 }
 
 // Open implements fs.FS for go-slim, which asks for the template resolved last.
