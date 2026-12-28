@@ -283,6 +283,20 @@ func Test_Load_Missing_Directory(t *testing.T) {
 	require.Error(t, New("./missing", ".django").Load())
 }
 
+func Test_Load_Symlinked_Directory(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(dir+"/release", 0o750))
+	require.NoError(t, os.WriteFile(dir+"/release/index.django", []byte(`{% include "partial.django" %}!`), 0o600))
+	require.NoError(t, os.WriteFile(dir+"/release/partial.django", []byte(`OK`), 0o600))
+	if err := os.Symlink(dir+"/release", dir+"/views"); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(dir+"/views", ".django").Render(&buf, "index", nil))
+	require.Equal(t, "OK!", buf.String())
+}
+
 // countingFS counts the files that are open.
 type countingFS struct {
 	http.FileSystem
