@@ -2,6 +2,7 @@ package mustache
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,11 +11,30 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
 type customMap map[string]interface{}
+
+type namedKey string
+
+type methodMap map[namedKey]any
+
+func (methodMap) Method() string { return "method" }
+
+// loadViews returns an engine serving the given name -> source templates.
+func loadViews(tb testing.TB, views map[string]string) *Engine {
+	tb.Helper()
+	dir := tb.TempDir()
+	for name, body := range views {
+		require.NoError(tb, os.WriteFile(filepath.Join(dir, name+".mustache"), []byte(body), 0o600))
+	}
+	engine := New(dir, ".mustache")
+	require.NoError(tb, engine.Load())
+	return engine
+}
 
 func trim(str string) string {
 	trimmed := strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(str, " "))
@@ -225,6 +245,23 @@ func Test_Load_PartialThroughSymlink(t *testing.T) {
 	require.NotContains(t, err.Error(), marker)
 }
 
+func Test_Load_SymlinkedDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	require.NoError(t, os.Mkdir(release, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(release, "index.mustache"), []byte(`ok`), 0o600))
+
+	views := filepath.Join(dir, "views")
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".mustache").Render(&buf, "index", nil))
+	require.Equal(t, "ok", buf.String())
+}
+
 func Test_Layout(t *testing.T) {
 	t.Parallel()
 	engine := New("./views", ".mustache")
@@ -239,6 +276,67 @@ func Test_Layout(t *testing.T) {
 	expect := `<!DOCTYPE html><html><head><title>Hello, World!</title></head><body><h2>Header</h2><h1>Hello, World!</h1><h2>Footer</h2></body></html>`
 	result := trim(buf.String())
 	require.Equal(t, expect, result)
+}
+
+func Test_Layout_Binding(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{Name}}`,
+		"layout": `{{Name}}[{{{embed}}}]`,
+	})
+
+	for name, binding := range map[string]any{
+		"struct":         struct{ Name string }{"n"},
+		"struct pointer": &struct{ Name string }{"n"},
+		"any keys":       map[any]any{"Name": "n"},
+		"named keys":     map[namedKey]any{"Name": "n"},
+		"embed key":      map[string]any{"Name": "n", "embed": "user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			require.NoError(t, engine.Render(&buf, "page", binding, "layout"))
+			require.Equal(t, "n[n]", buf.String())
+		})
+	}
+}
+
+func Test_Layout_BindingMethods(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{Method}} {{Key}}`,
+		"layout": `{{Method}} {{Key}}[{{{embed}}}]`,
+	})
+
+	// A method wins over an entry of the same name, as mustache does itself.
+	binding := methodMap{"Key": "key", "Method": "entry"}
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", binding, "layout"))
+	require.Equal(t, "method key[method key]", buf.String())
+}
+
+func Test_Layout_RetainedCallback(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{Name}}`,
+		"layout": `{{#keep}}{{/keep}}{{{embed}}}`,
+	})
+
+	var retained func(string) (string, error)
+	require.NoError(t, engine.Render(io.Discard, "page", map[string]any{
+		"Name": "first",
+		"keep": func(_ string, render func(string) (string, error)) (string, error) {
+			retained = render
+			return "", nil
+		},
+	}, "layout"))
+	for range 10 {
+		require.NoError(t, engine.Render(io.Discard, "page", map[string]any{"Name": "other"}, "layout"))
+	}
+
+	got, err := retained(`{{{embed}}}`)
+	require.NoError(t, err)
+	require.Equal(t, "first", got)
 }
 
 func Test_Empty_Layout(t *testing.T) {
@@ -296,6 +394,65 @@ func Test_Reload(t *testing.T) {
 	expect := "after reload"
 	result := trim(buf.String())
 	require.Equal(t, expect, result)
+}
+
+func Test_Reload_FailureKeepsTemplates(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{"page": `ok`})
+	engine.Reload(true)
+
+	broken := filepath.Join(engine.Directory, "broken.mustache")
+	require.NoError(t, os.WriteFile(broken, []byte(`{{#open}}`), 0o600))
+	require.ErrorContains(t, engine.Render(io.Discard, "page", nil), "broken")
+
+	// A render already past its reload check still finds the last good set.
+	require.Contains(t, engine.Templates, "page")
+}
+
+func Test_Render_NestedInLambda(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{#widget}}{{/widget}}`,
+		"layout": `{{#widget}}{{/widget}}[{{{embed}}}]`,
+		"inner":  `inner`,
+	})
+	engine.Reload(true)
+
+	binding := map[string]any{
+		"widget": func(string, func(string) (string, error)) (string, error) {
+			var buf bytes.Buffer
+			err := engine.Render(&buf, "inner", nil)
+			return buf.String(), err
+		},
+	}
+
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- engine.Render(&buf, "page", binding, "layout") }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		require.Equal(t, "inner[inner]", buf.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("nested render deadlocked")
+	}
+}
+
+func Test_AddFunc(t *testing.T) {
+	t.Parallel()
+	for name, engine := range map[string]*Engine{
+		"New":           New("./views", ".mustache"),
+		"NewFileSystem": NewFileSystem(http.Dir("./views"), ".mustache"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.NotPanics(t, func() {
+				engine.AddFunc("one", strings.ToUpper)
+				engine.AddFuncMap(map[string]any{"two": strings.ToLower})
+			})
+			require.Len(t, engine.FuncMap(), 2)
+		})
+	}
 }
 
 func Benchmark_Mustache(b *testing.B) {

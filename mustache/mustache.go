@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -40,6 +41,7 @@ func New(directory, extension string) *Engine {
 			Directory:  directory,
 			Extension:  extension,
 			LayoutName: "embed",
+			Funcmap:    make(map[string]any),
 		},
 	}
 	return engine
@@ -60,6 +62,7 @@ func NewFileSystemPartials(fs http.FileSystem, extension string, partialsFS http
 
 			Extension:  extension,
 			LayoutName: "embed",
+			Funcmap:    make(map[string]any),
 		},
 	}
 	return engine
@@ -72,7 +75,6 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = make(map[string]*mustache.Template)
 
 	// Every template doubles as a partial, so read the whole tree before parsing.
 	var partials []source
@@ -121,14 +123,17 @@ func (e *Engine) Load() error {
 		return err
 	}
 
+	loaded := make(map[string]*mustache.Template, len(templates))
 	for _, src := range templates {
-		e.Templates[src.name] = parsed[src.name]
+		loaded[src.name] = parsed[src.name]
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", src.name)
 		}
 	}
 
-	// A load that failed leaves Loaded unset, so the next render retries.
+	// A load that failed leaves Loaded unset, so the next render retries, and
+	// keeps the previous templates for renders already under way.
+	e.Templates = loaded
 	e.Loaded = true
 	return nil
 }
@@ -180,7 +185,13 @@ func (e *Engine) collect(fs http.FileSystem, directory string) ([]source, error)
 		}
 		return sources, nil
 	}
-	if err := filepath.Walk(directory, walkFn); err != nil {
+
+	root := directory
+	if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Walk follows a symlink only if the path ends in a separator.
+		root += string(filepath.Separator)
+	}
+	if err := filepath.Walk(root, walkFn); err != nil {
 		return nil, err
 	}
 	return sources, nil
@@ -264,31 +275,68 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		}
 	}
 
-	// A mustache template is immutable once parsed, so renders share the lock.
-	e.Mutex.RLock()
-	defer e.Mutex.RUnlock()
+	hasLayout := len(layout) > 0 && layout[0] != ""
 
+	// Parsed templates are immutable, so they execute without the lock and a
+	// lambda may itself call Render.
+	e.Mutex.RLock()
 	tmpl := e.Templates[name]
+	var lay *mustache.Template
+	if hasLayout {
+		lay = e.Templates[layout[0]]
+	}
+	layoutName := e.LayoutName
+	e.Mutex.RUnlock()
+
 	if tmpl == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
-
-	if len(layout) > 0 && layout[0] != "" {
-		lay := e.Templates[layout[0]]
-		if lay == nil {
-			return fmt.Errorf("render: layout %s does not exist", layout[0])
-		}
-
-		buf := bytebufferpool.Get()
-		defer bytebufferpool.Put(buf)
-		if err := tmpl.FRender(buf, binding); err != nil {
-			return err
-		}
-
-		// Our own context: the embed key must not land in the caller's map.
-		bind := core.NewViewContext(binding, 1)
-		bind[e.LayoutName] = buf.String()
-		return lay.FRender(out, bind)
+	contexts := appendContexts(make([]any, 0, 3), binding)
+	if !hasLayout {
+		return tmpl.FRender(out, contexts...)
 	}
-	return tmpl.FRender(out, binding)
+	if lay == nil {
+		return fmt.Errorf("render: layout %s does not exist", layout[0])
+	}
+
+	buf := bytebufferpool.Get()
+	defer bytebufferpool.Put(buf)
+	if err := tmpl.FRender(buf, contexts...); err != nil {
+		return err
+	}
+
+	// Contexts are searched in order, so the page wins over a user value of the
+	// same name. It is copied because a lambda may keep its render callback, and
+	// with it the contexts, after buf went back to the pool.
+	embed := map[string]string{layoutName: buf.String()}
+	return lay.FRender(out, slices.Insert(contexts, 0, any(embed))...)
+}
+
+// appendContexts appends the contexts mustache searches for binding. It cannot look
+// names up in a map keyed by a named string type, so those entries are copied into
+// a plain map, searched before the binding's own methods.
+func appendContexts(contexts []any, binding any) []any {
+	typ := reflect.TypeOf(binding)
+	elem := typ
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		elem = typ.Elem()
+	}
+	if elem == nil || elem.Kind() != reflect.Map {
+		return append(contexts, binding)
+	}
+	if key := elem.Key(); key.Kind() != reflect.String || key == reflect.TypeFor[string]() {
+		return append(contexts, binding)
+	}
+
+	entries := core.NewViewContext(binding, 0)
+	if typ.NumMethod() == 0 {
+		return append(contexts, entries)
+	}
+	for method := range typ.Methods() {
+		// Mustache calls methods without arguments, ahead of an entry of that name.
+		if method.Type.NumIn() == 1 {
+			delete(entries, method.Name)
+		}
+	}
+	return append(contexts, entries, binding)
 }
