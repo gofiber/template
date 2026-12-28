@@ -7,18 +7,28 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	core "github.com/gofiber/template/v2"
 	"github.com/gofiber/utils/v2"
 	"github.com/mailgun/raymond/v2"
 )
 
+// partialTag matches the start of every include, and captures its name if that
+// is plainly static: a quoted string or a path.
+var partialTag = regexp.MustCompile(`\{\{~?>(?:\s*(?:"([^"\\{}\n]+)"|'([^'\\{}\n]+)'|([A-Za-z_][\w-]*(?:[/.][A-Za-z_][\w-]*)*))(?:\s*[~}]|\s+[^\s/.{]))?`)
+
 // Engine struct
 type Engine struct {
 	core.Engine
-	// object to bind custom helpers once
-	registerHelpersOnce sync.Once
+	// serializes renders of templates that are not self-contained
+	globalsMutex sync.Mutex
+	// templates that include nothing but loaded templates
+	selfContained map[string]bool
 	// templates
 	Templates map[string]*raymond.Template
 }
@@ -59,10 +69,8 @@ func (e *Engine) Load() error {
 
 	// Set template settings
 	e.Loaded = false
-	e.Templates = make(map[string]*raymond.Template)
-	e.registerHelpersOnce.Do(func() {
-		raymond.RegisterHelpers(e.Funcmap)
-	})
+	templates := make(map[string]*raymond.Template)
+	partials := make(map[string]partialRefs)
 	// Loop trough each directory and register template files
 	walkFn := func(path string, info os.FileInfo, err error) error {
 		// Return error if exist
@@ -95,9 +103,10 @@ func (e *Engine) Load() error {
 		if err != nil {
 			return err
 		}
-		// This will panic, see solution at the end of the function
-		// raymond.RegisterPartialTemplate(name, tmpl)
-		e.Templates[name] = tmpl
+		partials[name] = findPartials(utils.UnsafeString(buf))
+		// Not global: engines may share helper names, and may override built-in ones.
+		tmpl.RegisterHelpers(e.Funcmap)
+		templates[name] = tmpl
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
@@ -112,12 +121,25 @@ func (e *Engine) Load() error {
 	if err != nil {
 		return err
 	}
-	// Link templates with eachother
-	for j := range e.Templates {
-		for n, template := range e.Templates {
-			e.Templates[j].RegisterPartialTemplate(n, template)
+	// Raymond resolves nested partials on the rendered template, so each one
+	// needs all it can reach. If that is unknown, link every template.
+	selfContained := make(map[string]bool, len(templates))
+	for name, tmpl := range templates {
+		reachable := make(map[string]bool)
+		selfContained[name] = collectPartials(name, partials, reachable)
+		if !selfContained[name] {
+			for partial, partialTmpl := range templates {
+				tmpl.RegisterPartialTemplate(partial, partialTmpl)
+			}
+			continue
+		}
+		for partial := range reachable {
+			tmpl.RegisterPartialTemplate(partial, templates[partial])
 		}
 	}
+
+	// Renders in flight keep the previous set, which is never written again.
+	e.Templates, e.selfContained = templates, selfContained
 
 	// A load that failed leaves Loaded unset, so the next render retries.
 	e.Loaded = true
@@ -133,29 +155,29 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		}
 	}
 
-	// Exclusive: raymond lazily parses global source partials with no lock of its own.
-	e.Mutex.Lock()
-	defer e.Mutex.Unlock()
+	// Renders execute without the engine lock, so a helper may call Render again.
+	e.Mutex.RLock()
+	templates, selfContained := e.Templates, e.selfContained
+	layoutName := e.LayoutName
+	e.Mutex.RUnlock()
 
-	tmpl := e.Templates[name]
-	if tmpl == nil {
+	if templates[name] == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
 
-	parsed, err := tmpl.Exec(binding)
+	parsed, err := e.exec(name, templates, selfContained, binding)
 	if err != nil {
 		return fmt.Errorf("render: %w", err)
 	}
 
 	if len(layout) > 0 && layout[0] != "" {
-		lay := e.Templates[layout[0]]
-		if lay == nil {
+		if templates[layout[0]] == nil {
 			return fmt.Errorf("render: LayoutName %s does not exist", layout[0])
 		}
 		// Our own context: the embed key must not land in the caller's map.
-		bind := core.NewViewContext(binding, 1)
-		bind[e.LayoutName] = raymond.SafeString(parsed)
-		if parsed, err = lay.Exec(bind); err != nil {
+		bind := layoutContext(binding)
+		bind[layoutName] = raymond.SafeString(parsed)
+		if parsed, err = e.exec(layout[0], templates, selfContained, bind); err != nil {
 			return fmt.Errorf("render: %w", err)
 		}
 	}
@@ -164,4 +186,100 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		return fmt.Errorf("render: %w", err)
 	}
 	return nil
+}
+
+// exec evaluates a loaded template. Raymond parses a global source partial on
+// first use with no lock of its own, so only self-contained ones run in parallel.
+func (e *Engine) exec(name string, templates map[string]*raymond.Template, selfContained map[string]bool, binding any) (string, error) {
+	if !selfContained[name] {
+		e.globalsMutex.Lock()
+		defer e.globalsMutex.Unlock()
+	}
+	return templates[name].Exec(binding)
+}
+
+// partialRefs lists the partials a template includes.
+type partialRefs struct {
+	names []string
+	// set when a name may only be known while rendering
+	dynamic bool
+}
+
+// findPartials returns the partials source includes. It scans the text, since
+// raymond keeps the syntax tree private and parsing twice would slow loading.
+func findPartials(source string) partialRefs {
+	var refs partialRefs
+	for _, match := range partialTag.FindAllStringSubmatch(source, -1) {
+		if name := match[1] + match[2] + match[3]; name != "" {
+			refs.names = append(refs.names, name)
+		} else {
+			refs.dynamic = true
+		}
+	}
+	return refs
+}
+
+// collectPartials adds every partial name reaches to reachable, and reports
+// whether all of them are known and loaded.
+func collectPartials(name string, partials map[string]partialRefs, reachable map[string]bool) bool {
+	refs, ok := partials[name]
+	if !ok || refs.dynamic {
+		return false
+	}
+	for _, partial := range refs.names {
+		if reachable[partial] {
+			continue
+		}
+		reachable[partial] = true
+		if !collectPartials(partial, partials, reachable) {
+			return false
+		}
+	}
+	return true
+}
+
+// layoutContext returns a context the caller owns, in which a layout finds what
+// raymond resolves on binding itself: map keys or struct members.
+func layoutContext(binding any) map[string]any {
+	val := reflect.ValueOf(binding)
+	for (val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface) && !val.IsNil() {
+		val = val.Elem()
+	}
+	if val.Kind() != reflect.Struct {
+		return core.NewViewContext(binding, 1)
+	}
+
+	bind := make(map[string]any)
+	// Raymond accepts firstName for FirstName.
+	set := func(name string, value any) {
+		first, size := utf8.DecodeRuneInString(name)
+		bind[name] = value
+		bind[string(unicode.ToLower(first))+name[size:]] = value
+	}
+
+	// In raymond's order of precedence, lowest first: tags, fields, methods.
+	typ := val.Type()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		tag := field.Tag.Get("handlebars")
+		if _, taken := bind[tag]; tag != "" && !taken && field.IsExported() {
+			bind[tag] = val.Field(i).Interface()
+		}
+	}
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() {
+			continue
+		}
+		// Fails for a field promoted through a nil pointer.
+		if value, err := val.FieldByIndexErr(field.Index); err == nil {
+			set(field.Name, value.Interface())
+		}
+	}
+	if val.CanAddr() {
+		val = val.Addr()
+	}
+	for i := range val.NumMethod() {
+		set(val.Type().Method(i).Name, val.Method(i).Interface())
+	}
+	return bind
 }
