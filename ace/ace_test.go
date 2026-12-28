@@ -675,3 +675,37 @@ func Test_Render_Keeps_Ace_Cache(t *testing.T) {
 	_, err = ace.Load(path, "", nil)
 	require.NoError(t, err)
 }
+
+func Test_Failed_Reload_Keeps_Templates(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{
+		"broken.ace": {Data: []byte("| B")},
+		"page.ace":   {Data: []byte("| P")},
+	}
+	engine := NewFileSystem(http.FS(files), ".ace")
+	require.NoError(t, engine.Load())
+
+	// Renders already past the reload check still look their template up here.
+	files["broken.ace"].Data = []byte("= nope")
+	engine.Reload(true)
+	require.Error(t, engine.Render(&bytes.Buffer{}, "page", nil))
+	require.NotNil(t, engine.Templates.Lookup("page"))
+}
+
+func Test_Layout_Reuse(t *testing.T) {
+	t.Parallel()
+	engine := memoryEngine(map[string]string{
+		"page.ace":    "| {{.}}",
+		"layout.ace":  "| L[{{embed}}{{embed}}]L",
+		"renamed.ace": "| R[{{body}}]R",
+	})
+	engine.AddFunc("body", layoutUnexpected)
+
+	// Two renders in a row reuse a pooled clone; a new layout name must not.
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", "1", "layout"))
+	require.NoError(t, engine.Render(&buf, "page", "2", "layout"))
+	engine.Layout("body")
+	require.NoError(t, engine.Render(&buf, "page", "3", "renamed"))
+	require.Equal(t, "L[11]LL[22]LR[3]R", buf.String())
+}
