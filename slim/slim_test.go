@@ -536,3 +536,19 @@ func Test_Load_Failure_Keeps_Templates(t *testing.T) {
 	require.ErrorIs(t, engine.Render(io.Discard, "index", nil), os.ErrNotExist)
 	require.Same(t, loaded, engine.Templates["index"])
 }
+
+func Test_Symlinked_Views(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	release, views := filepath.Join(dir, "release"), filepath.Join(dir, "views")
+	require.NoError(t, os.Mkdir(release, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(release, "index.slim"), []byte(`p ok`), 0o600))
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".slim").Render(&buf, "index", nil))
+	require.Equal(t, "<p>ok</p>", trim(buf.String()))
+}
