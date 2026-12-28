@@ -709,3 +709,18 @@ func Test_Layout_Reuse(t *testing.T) {
 	require.NoError(t, engine.Render(&buf, "page", "3", "renamed"))
 	require.Equal(t, "L[11]LL[22]LR[3]R", buf.String())
 }
+
+func Test_Symlinked_Directory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	release, views := filepath.Join(dir, "release"), filepath.Join(dir, "views")
+	require.NoError(t, os.Mkdir(release, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(release, "index.ace"), []byte("| OK"), 0o600))
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".ace").Render(&buf, "index", nil))
+	require.Equal(t, "OK", buf.String())
+}
