@@ -67,7 +67,7 @@ func main() {
 
 	// Or from an embedded system
 	// See github.com/gofiber/embed for examples
-	// engine := html.NewFileSystem(http.Dir("./views", ".django"))
+	// engine := django.NewFileSystem(http.Dir("./views"), ".django")
 
 	// Pass the engine to the Views
 	app := fiber.New(fiber.Config{
@@ -143,12 +143,10 @@ func main() {
 
 ### Register and use custom functions
 ```go
-// My custom function
-func Nl2brHtml(value interface{}) string {
-	if str, ok := value.(string); ok {
-		return strings.Replace(str, "\n", "<br />", -1)
-	}
-	return ""
+// My custom function. Auto-escape applies to what functions return as well, so
+// this one escapes its input and marks the markup it adds as safe.
+func Nl2brHtml(value string) *pongo2.Value {
+	return pongo2.AsSafeValue(strings.ReplaceAll(html.EscapeString(value), "\n", "<br />"))
 }
 
 // Create a new engine

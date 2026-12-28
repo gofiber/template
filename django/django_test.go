@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"embed"
 	"errors"
+	"io/fs"
 	"math/rand"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode"
 
@@ -21,6 +23,8 @@ import (
 )
 
 type customMap map[string]interface{}
+
+type customKey string
 
 const (
 	admin = "admin"
@@ -125,6 +129,15 @@ func Test_GetPongoBinding(t *testing.T) {
 	result = getPongoBinding(custom)
 	assert.Equal(t, pongo2.Context{"key3": "value3"}, result, "Expected the same context")
 
+	// Test with a pointer to a map
+	result = getPongoBinding(&custom)
+	assert.Equal(t, pongo2.Context{"key3": "value3"}, result, "Expected the pointer to be followed")
+	assert.Nil(t, getPongoBinding((*customMap)(nil)), "Expected nil for a nil pointer")
+
+	// Test with named key and value types
+	result = getPongoBinding(map[customKey]int{"key4": 4, "invalid.key": 5})
+	assert.Equal(t, pongo2.Context{"key4": 4}, result, "Expected the entries to be copied")
+
 	// Test with unsupported type
 	result = getPongoBinding("unsupported")
 	assert.Nil(t, result, "Expected nil for unsupported type")
@@ -137,6 +150,7 @@ func Test_GetPongoBinding(t *testing.T) {
 
 func Test_IsValidKey(t *testing.T) {
 	assert.True(t, isValidKey("key1"), "Expected true for valid key")
+	assert.False(t, isValidKey(""), "Expected false for empty key")
 	assert.False(t, isValidKey("invalid.key"), "Expected false for invalid key")
 	assert.False(t, isValidKey("invalid-key"), "Expected false for invalid key")
 	assert.False(t, isValidKey("key1\n"), "Expected false for invalid key")
@@ -253,6 +267,61 @@ func Test_PathForwardingFileSystem(t *testing.T) {
 	expect := `<h1>Hello World! from ancestor</h1>`
 	result := trim(buf.String())
 	require.Equal(t, expect, result)
+}
+
+func Test_PathForwardingFileSystem_Root(t *testing.T) {
+	views, err := fs.Sub(viewsAsssets, "views")
+	require.NoError(t, err)
+
+	for _, directory := range []string{"/", "."} {
+		engine := NewPathForwardingFileSystem(http.FS(views), directory, ".django")
+		require.NoError(t, engine.Load(), directory)
+	}
+}
+
+func Test_Load_Missing_Directory(t *testing.T) {
+	require.Error(t, New("./missing", ".django").Load())
+}
+
+// countingFS counts the files that are open.
+type countingFS struct {
+	http.FileSystem
+	open int
+}
+
+type countedFile struct {
+	http.File
+	fs *countingFS
+}
+
+func (c *countingFS) Open(name string) (http.File, error) {
+	file, err := c.FileSystem.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	c.open++
+	return countedFile{File: file, fs: c}, nil
+}
+
+func (f countedFile) Close() error {
+	f.fs.open--
+	return f.File.Close()
+}
+
+func Test_FileSystem_Closes_Files(t *testing.T) {
+	files := &countingFS{FileSystem: http.FS(fstest.MapFS{
+		"index.django":   {Data: []byte(`{% include "partial.django" %}{% include name %}`)},
+		"partial.django": {Data: []byte(`P`)},
+	})}
+	engine := NewFileSystem(files, ".django")
+	require.NoError(t, engine.Load())
+	require.Zero(t, files.open, "load left files open")
+
+	// An include with a computed name is read on every render.
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "index", map[string]interface{}{"name": "partial.django"}))
+	require.Equal(t, "PP", buf.String())
+	require.Zero(t, files.open, "render left files open")
 }
 
 func Test_AddFuncMap(t *testing.T) {
@@ -430,6 +499,29 @@ func Benchmark_Django(b *testing.B) {
 				"User":        admin,
 				"Invalid_Key": "Don't return error from checkForValidIdentifiers!",
 			}, "layouts/main")
+		}
+	})
+
+	named := customMap{
+		"Title": "Hello, World!", "User": admin, "Path": "/", "Year": 2026, "Debug": false, "Items": []string{"a"},
+	}
+	b.Run("simple_named_map", func(bb *testing.B) {
+		bb.ReportAllocs()
+		var buf bytes.Buffer
+		for bb.Loop() {
+			buf.Reset()
+			//nolint:gosec,errcheck // Return value not needed for benchmark
+			_ = engine.Render(&buf, "simple", named)
+		}
+	})
+
+	b.Run("extended_named_map", func(bb *testing.B) {
+		bb.ReportAllocs()
+		var buf bytes.Buffer
+		for bb.Loop() {
+			buf.Reset()
+			//nolint:gosec,errcheck // Return value not needed for benchmark
+			_ = engine.Render(&buf, "extended", named, "layouts/main")
 		}
 	})
 
@@ -715,6 +807,22 @@ func Test_Load_Retry(t *testing.T) {
 	buf.Reset()
 	require.NoError(t, engine.Render(&buf, "index", map[string]interface{}{"Title": "2"}))
 	require.Equal(t, "OK-2", buf.String())
+}
+
+func Test_Load_Failure_Keeps_Templates(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(dir+"/index.django", []byte(`OK`), 0o600))
+
+	engine := New(dir, ".django")
+	engine.Reload(true)
+	require.NoError(t, engine.Load())
+	loaded := engine.Templates["index"]
+
+	// A render that is already past its reload check must still find its template.
+	require.NoError(t, os.WriteFile(dir+"/broken.django", []byte(`{% if %}`), 0o600))
+	var buf bytes.Buffer
+	require.ErrorContains(t, engine.Render(&buf, "index", nil), "parser")
+	require.Same(t, loaded, engine.Templates["index"])
 }
 
 func Test_AutoEscape_Isolation(t *testing.T) {
