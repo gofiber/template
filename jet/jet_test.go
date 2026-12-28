@@ -2,12 +2,15 @@ package jet
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/CloudyKit/jet/v6"
 	"github.com/stretchr/testify/require"
@@ -380,4 +383,131 @@ func Test_Load_Retry(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, engine.Render(&buf, "index", map[string]interface{}{"Title": "1"}))
 	require.Equal(t, "OK-1", trim(buf.String()))
+}
+
+// writeViews creates the given template files in a temporary directory.
+func writeViews(tb testing.TB, files map[string]string) string {
+	tb.Helper()
+
+	dir := tb.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(tb, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(tb, os.WriteFile(path, []byte(content), 0o600))
+	}
+	return dir
+}
+
+func Test_Template_Names(t *testing.T) {
+	t.Parallel()
+
+	dir := writeViews(t, map[string]string{
+		"page.jet":       `{{ include "users" }}-{{ include "users.jet" }}-{{ include "users/list.jet" }}`,
+		"child.jet":      `{{ extends "base.jet" }}{{ block body() }}child{{ end }}`,
+		"base.jet":       `base-{{ yield body() }}`,
+		"users.jet":      `users`,
+		"users/list.jet": `list`,
+	})
+
+	for name, engine := range map[string]*Engine{
+		"directory":   New(dir, ".jet"),
+		"file system": NewFileSystem(http.Dir(dir), ".jet"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for template, expect := range map[string]string{
+				"users":    "users", // next to a directory of the same name
+				"page":     "users-users-list",
+				"page.jet": "users-users-list",
+				"child":    "base-child",
+			} {
+				var buf bytes.Buffer
+				require.NoError(t, engine.Render(&buf, template, nil))
+				require.Equal(t, expect, buf.String())
+			}
+		})
+	}
+}
+
+func Test_Layout_Embed(t *testing.T) {
+	t.Parallel()
+
+	engine := New(writeViews(t, map[string]string{
+		"page.jet":          `page`,
+		"self.jet":          `{{ embed() }}`,
+		"broken.jet":        `broken{{ Missing }}`,
+		"flaky.jet":         `{{ flaky() }}`,
+		"layouts/once.jet":  `<{{ embed() }}>`,
+		"layouts/twice.jet": `<{{ embed() }}|{{ embed() }}>`,
+		"layouts/try.jet":   `<{{ try }}a-{{ embed() }}-b{{ catch }}caught{{ end }}>`,
+	}), ".jet")
+	calls := 0
+	engine.AddFunc("flaky", func() string {
+		if calls++; calls == 1 {
+			panic(errors.New("first call fails"))
+		}
+		return "ok"
+	})
+
+	for _, tc := range []struct{ page, layout, expect, err string }{
+		{page: "page", layout: "twice", expect: "<page|page>"},
+		{page: "page", layout: "try", expect: "<a-page-b>"},
+		{page: "self", layout: "once", expect: "<", err: "embedded recursively"},
+		// The layout stops where the page failed.
+		{page: "broken", layout: "once", expect: "<broken", err: "Missing"},
+		{page: "flaky", layout: "twice", expect: "<", err: "first call fails"},
+		{page: "broken", layout: "try", expect: "<caught>", err: "Missing"},
+	} {
+		var buf bytes.Buffer
+		err := engine.Render(&buf, tc.page, nil, "layouts/"+tc.layout)
+		if tc.err == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, tc.err)
+		}
+		require.Equal(t, tc.expect, buf.String(), "%s in %s", tc.page, tc.layout)
+	}
+}
+
+func Test_Render_Reentrant(t *testing.T) {
+	t.Parallel()
+
+	engine := New(writeViews(t, map[string]string{
+		"page.jet":    `page-{{ partial() }}`,
+		"partial.jet": `partial`,
+		"layout.jet":  `<{{ embed() }}>`,
+	}), ".jet")
+	engine.Reload(true)
+	engine.AddFunc("partial", func() (string, error) {
+		var buf bytes.Buffer
+		err := engine.Render(&buf, "partial", nil)
+		return buf.String(), err
+	})
+
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- engine.Render(&buf, "page", nil, "layout") }()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		require.Equal(t, "<page-partial>", buf.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("render deadlocked")
+	}
+}
+
+func Test_Reload_Failure_Keeps_Templates(t *testing.T) {
+	t.Parallel()
+
+	dir := writeViews(t, map[string]string{"index.jet": `index`})
+	engine := New(dir, ".jet")
+	engine.Reload(true)
+	require.NoError(t, engine.Load())
+	loaded := engine.Templates
+
+	// Concurrent renders may still read the set a failed reload leaves behind.
+	require.NoError(t, os.RemoveAll(dir))
+	require.Error(t, engine.Render(&bytes.Buffer{}, "index", nil))
+	require.Same(t, loaded, engine.Templates)
 }

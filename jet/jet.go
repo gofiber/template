@@ -1,6 +1,7 @@
 package jet
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"github.com/CloudyKit/jet/v6"
 	"github.com/CloudyKit/jet/v6/loaders/httpfs"
@@ -61,6 +63,25 @@ func NewFileSystem(fs http.FileSystem, extension string) *Engine {
 	return engine
 }
 
+// fsLoader is jet's httpfs loader, except that a directory is not a template:
+// users.jet is found next to users/.
+type fsLoader struct {
+	jet.Loader
+	fs http.FileSystem
+}
+
+// Exists implements jet.Loader.
+func (l fsLoader) Exists(name string) bool {
+	file, err := l.fs.Open(name)
+	if err != nil {
+		return false
+	}
+	defer file.Close() //nolint:errcheck // only read from
+
+	info, err := file.Stat()
+	return err == nil && !info.IsDir()
+}
+
 // Load parses the templates to the engine.
 func (e *Engine) Load() error {
 	// race safe
@@ -78,25 +99,27 @@ func (e *Engine) Load() error {
 		if err != nil {
 			return err
 		}
+		loader = fsLoader{Loader: loader, fs: e.FileSystem}
 	} else {
 		loader = jet.NewInMemLoader()
 	}
 
+	var templates *jet.Set
 	if e.Verbose {
-		e.Templates = jet.NewSet(
+		templates = jet.NewSet(
 			loader,
 			jet.WithDelims(e.Left, e.Right),
 			jet.InDevelopmentMode(),
 		)
 	} else {
-		e.Templates = jet.NewSet(
+		templates = jet.NewSet(
 			loader,
 			jet.WithDelims(e.Left, e.Right),
 		)
 	}
 
 	for name, fn := range e.Funcmap {
-		e.Templates.AddGlobal(name, fn)
+		templates.AddGlobal(name, fn)
 	}
 
 	walkFn := func(path string, info os.FileInfo, err error) error {
@@ -129,7 +152,9 @@ func (e *Engine) Load() error {
 			return err
 		}
 
-		l.Set(name, utils.UnsafeString(buf))
+		// Keep the extension: jet tries it on names without one, so a template
+		// is found under both, as it is with a file system.
+		l.Set(name+e.Extension, utils.UnsafeString(buf))
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
 		}
@@ -143,7 +168,9 @@ func (e *Engine) Load() error {
 		}
 	}
 
-	// A load that failed leaves Loaded unset, so the next render retries.
+	// A load that failed leaves Loaded unset, so the next render retries, and
+	// keeps the previous set for the renders still using it.
+	e.Templates = templates
 	e.Loaded = true
 	return nil
 }
@@ -157,17 +184,19 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		}
 	}
 
-	// A jet template is immutable once parsed, so renders share the lock.
+	// Renders execute lock-free on this snapshot: a load builds a new set, and a
+	// template function may itself call Render again.
 	e.Mutex.RLock()
-	defer e.Mutex.RUnlock()
+	templates, layoutName := e.Templates, e.LayoutName
+	e.Mutex.RUnlock()
 
-	tmpl, err := e.Templates.GetTemplate(name)
+	tmpl, err := templates.GetTemplate(name)
 	if err != nil || tmpl == nil {
 		return fmt.Errorf("render: template %s could not be Loaded: %w", name, err)
 	}
 
 	if len(layout) > 0 && layout[0] != "" {
-		lay, err := e.Templates.GetTemplate(layout[0])
+		lay, err := templates.GetTemplate(layout[0])
 		if err != nil {
 			return err
 		}
@@ -175,10 +204,25 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		// Our own VarMap: the embed closure must not land in the caller's.
 		bind := jetVarMap(binding, 1)
 		var renderingError error
-		bind.Set(e.LayoutName, func() {
-			renderingError = tmpl.Execute(out, bind, nil)
+		var embedded bool
+		bind.SetFunc(layoutName, func(args jet.Arguments) reflect.Value {
+			// A self-embedding page would recurse until the stack overflows.
+			if embedded {
+				panic(errors.New("content embedded recursively"))
+			}
+			embedded = true
+			// The runtime's writer is not out while the layout is in a try block.
+			err := tmpl.Execute(args.Runtime().Writer, bind, nil)
+			embedded = false
+			if err != nil {
+				// Panicking is how a jet function fails the template calling it.
+				renderingError = err
+				panic(err)
+			}
+			return reflect.Value{}
 		})
 		err = lay.Execute(out, bind, nil)
+		// A try block in the layout must not hide that the page failed.
 		if renderingError != nil {
 			return renderingError
 		}
