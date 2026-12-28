@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/yosssi/ace"
 )
 
 const (
@@ -22,6 +25,15 @@ func trim(str string) string {
 	trimmed = strings.ReplaceAll(trimmed, " <", "<")
 	trimmed = strings.ReplaceAll(trimmed, "> ", ">")
 	return trimmed
+}
+
+// memoryEngine serves the given files, keyed by path, from memory.
+func memoryEngine(files map[string]string) *Engine {
+	fs := fstest.MapFS{}
+	for path, src := range files {
+		fs[path] = &fstest.MapFile{Data: []byte(src)}
+	}
+	return NewFileSystem(http.FS(fs), ".ace")
 }
 
 func Test_Render(t *testing.T) {
@@ -305,6 +317,18 @@ func Benchmark_Ace(b *testing.B) {
 	})
 }
 
+func Benchmark_Ace_Load(b *testing.B) {
+	engine := New("./views", ".ace")
+	engine.AddFunc("isAdmin", func(user string) bool {
+		return user == admin
+	})
+
+	b.ReportAllocs()
+	for b.Loop() {
+		require.NoError(b, engine.Load())
+	}
+}
+
 func Benchmark_Ace_Parallel(b *testing.B) {
 	expectSimple := `<h1>Hello, Parallel!</h1>`
 	expectExtended := `<!DOCTYPE html><html><head><title>Main</title></head><body><h2>Header</h2><h1>Hello, Admin!</h1><h2>Footer</h2></body></html>`
@@ -529,4 +553,125 @@ func Test_Layout_Concurrent_Rename(t *testing.T) {
 	for _, err := range errs {
 		require.NoError(t, err)
 	}
+}
+
+func Test_Template_Named_Like_Directory(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp(".", "")
+	require.NoError(t, err)
+
+	defer func() {
+		err := os.RemoveAll(dir)
+		require.NoError(t, err)
+	}()
+
+	dir = filepath.Base(dir)
+	names := []string{"0", dir, "zed"}
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".ace"), []byte("| "+name), 0o600))
+	}
+
+	engine := New(dir, ".ace")
+	for _, name := range names {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, name, nil))
+		require.Equal(t, name, buf.String())
+	}
+}
+
+func Test_Layout_Name(t *testing.T) {
+	t.Parallel()
+	engine := memoryEngine(map[string]string{
+		"page.ace":   "| P",
+		"layout.ace": "| L[{{content}}]L",
+	})
+	engine.Layout("content")
+
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", nil, "layout"))
+	require.Equal(t, "L[P]L", buf.String())
+	require.Error(t, engine.Render(&buf, "layout", nil))
+
+	// A function registered under the layout name still wins.
+	engine.AddFunc("content", func() string { return "CUSTOM" })
+	require.NoError(t, engine.Load())
+	buf.Reset()
+	require.NoError(t, engine.Render(&buf, "layout", nil))
+	require.Equal(t, "L[CUSTOM]L", buf.String())
+}
+
+func Test_Syntax(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, src, custom, expect string
+	}{
+		{name: "include", src: "= include part .", custom: "= include part .", expect: "<b>N</b>"},
+		{name: "content", src: "= content main\n  p {{.}}\np out", custom: "= content main\n  p <%.%>\np out", expect: "<p>out</p>"},
+		{name: "action", src: "{{if .}}\n  p {{.}}\n{{end}}", custom: "<%if .%>\n  p <%.%>\n<%end%>", expect: "<p>N</p>"},
+		{name: "comment", src: "// note", custom: "// note", expect: "<!-- note -->"},
+		{
+			name:   "conditional comment",
+			src:    "= conditionalComment hidden IE 6\n  <p>{{.}}</p>",
+			custom: "= conditionalComment hidden IE 6\n  <p><%.%></p>",
+			expect: "<!--[if IE 6]>\n<p>N</p>\n<![endif]-->",
+		},
+		{
+			name:   "define",
+			src:    "{{define \"x\"}}\n  p {{.}}\n{{end}}\n{{template \"x\" .}}",
+			custom: "<%define \"x\"%>\n  p <%.%>\n<%end%>\n<%template \"x\" .%>",
+			expect: "<p>N</p>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			engine := memoryEngine(map[string]string{"page.ace": tt.src, "part.ace": "b {{.}}"})
+			var buf bytes.Buffer
+			require.NoError(t, engine.Render(&buf, "page", "N"))
+			require.Equal(t, tt.expect, buf.String())
+
+			engine = memoryEngine(map[string]string{"page.ace": tt.custom, "part.ace": "b <%.%>"})
+			engine.Delims("<%", "%>")
+			buf.Reset()
+			require.NoError(t, engine.Render(&buf, "page", "N"))
+			require.Equal(t, tt.expect, buf.String())
+		})
+	}
+}
+
+func Test_Empty_Extension(t *testing.T) {
+	t.Parallel()
+	engine := memoryEngine(map[string]string{"page": "| P"})
+	engine.Extension = ""
+
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", nil))
+	require.Equal(t, "P", buf.String())
+}
+
+func Test_Load_Skips_Trailing_Dot(t *testing.T) {
+	t.Parallel()
+	engine := memoryEngine(map[string]string{"page.ace": "| P", "backup.ace.": "| B"})
+	require.NoError(t, engine.Load())
+}
+
+func Test_Load_Error_Names_File(t *testing.T) {
+	t.Parallel()
+	engine := memoryEngine(map[string]string{"page.ace": "= nope"})
+	require.ErrorContains(t, engine.Load(), "[file: page.ace]")
+}
+
+// Not parallel: the ace cache is shared by the whole process.
+func Test_Render_Keeps_Ace_Cache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cached")
+	require.NoError(t, os.WriteFile(path+".ace", []byte("| C"), 0o600))
+	_, err := ace.Load(path, "", nil)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path+".ace"))
+
+	engine := memoryEngine(map[string]string{"page.ace": "| P"})
+	require.NoError(t, engine.Render(&bytes.Buffer{}, "page", nil))
+
+	_, err = ace.Load(path, "", nil)
+	require.NoError(t, err)
 }

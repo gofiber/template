@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,14 +74,18 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = template.New(e.Directory)
+	// No file can be named "/", so no template replaces the root of the set.
+	e.Templates = template.New("/")
+
+	// A function registered under the layout name wins over the sentinel.
+	funcs := template.FuncMap{e.LayoutName: layoutUnexpected}
+	maps.Copy(funcs, e.Funcmap)
 
 	e.Templates.Delims(e.Left, e.Right)
-	e.Templates.Funcs(e.Funcmap)
+	e.Templates.Funcs(funcs)
 
 	// Loop trough each directory and register template files
 	walkFn := func(path string, info os.FileInfo, err error) error {
-		path = strings.TrimRight(path, ".")
 		// Return error if exist
 		if err != nil {
 			return err
@@ -104,32 +109,27 @@ func (e *Engine) Load() error {
 		if err != nil {
 			return err
 		}
-		baseFile := name + ".ace"
-		base := ace.NewFile(baseFile, buf)
-		inner := ace.NewFile("", []byte{})
-		src := ace.NewSource(base, inner, []*ace.File{})
-		rslt, err := ace.ParseSource(src, nil)
-		if err != nil {
-			return err
-		}
-		atmpl, err := ace.CompileResult(name, rslt, &ace.Options{
-			Extension:  e.Extension[1:],
-			FuncMap:    e.Funcmap,
+		// Both steps need the options: ace's helpers write actions with the delimiters.
+		opts := &ace.Options{
+			Extension:  strings.TrimPrefix(e.Extension, "."),
+			FuncMap:    funcs,
 			DelimLeft:  e.Left,
 			DelimRight: e.Right,
-		})
+		}
+		src := ace.NewSource(ace.NewFile(name, buf), ace.NewFile("", nil), nil)
+		rslt, err := ace.ParseSource(src, opts)
 		if err != nil {
 			return err
 		}
-		_, err = e.Templates.New(name).Parse(atmpl.Lookup(name).Tree.Root.String())
-		if err != nil {
+		// Compiling into the set keeps what the file defines and ace's HTML function.
+		if _, err = ace.CompileResultWithTemplate(e.Templates.New(name), rslt, opts); err != nil {
 			return err
 		}
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
 		}
-		return err
+		return nil
 	}
 
 	var err error
@@ -155,7 +155,6 @@ func (e *Engine) Load() error {
 func (e *Engine) Render(out io.Writer, name string, binding any, layout ...string) error {
 	// Check if templates need to be loaded/reloaded
 	if e.PreRenderCheck() {
-		ace.FlushCache()
 		if err := e.Load(); err != nil {
 			return err
 		}
