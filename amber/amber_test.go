@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/eknkc/amber"
 	"github.com/stretchr/testify/require"
 )
 
@@ -503,4 +506,124 @@ func Test_Layout_Concurrent_Rename(t *testing.T) {
 	for _, err := range errs {
 		require.NoError(t, err)
 	}
+}
+
+func Test_Load_Engines_Isolated(t *testing.T) {
+	views := http.FS(fstest.MapFS{"index.amber": {Data: []byte("| #{who()}")}})
+
+	// Engines loading at the same time must each keep their own functions.
+	names := []string{"one", "two", "three", "four"}
+	errs := make([]error, len(names))
+	outs := make([]string, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			engine := NewFileSystem(views, ".amber")
+			engine.AddFunc("who", func() string { return name })
+			var buf bytes.Buffer
+			errs[i] = engine.Render(&buf, "index", nil)
+			outs[i] = trim(buf.String())
+		}()
+	}
+	wg.Wait()
+	for i, name := range names {
+		require.NoError(t, errs[i])
+		require.Equal(t, name, outs[i])
+	}
+
+	// An engine that never registered the function must not reach it.
+	require.NotContains(t, amber.FuncMap, "who")
+	var buf bytes.Buffer
+	require.Error(t, NewFileSystem(views, ".amber").Render(&buf, "index", nil))
+}
+
+func Test_Layout_Renamed(t *testing.T) {
+	views := http.FS(fstest.MapFS{
+		"page.amber":   {Data: []byte("| BODY")},
+		"layout.amber": {Data: []byte("p #{content()}")},
+	})
+	engine := NewFileSystem(views, ".amber")
+	engine.Layout("content")
+
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", nil, "layout"))
+	require.Contains(t, buf.String(), "BODY")
+	require.ErrorContains(t, engine.Render(&buf, "layout", nil), "called unexpectedly")
+
+	// A function registered under the layout name wins outside layout renders.
+	engine = NewFileSystem(views, ".amber")
+	engine.Layout("content")
+	engine.AddFunc("content", func() string { return "CUSTOM" })
+	buf.Reset()
+	require.NoError(t, engine.Render(&buf, "layout", nil))
+	require.Equal(t, "<p>CUSTOM</p>", trim(buf.String()))
+}
+
+// countingFS tracks how many of its files are open.
+type countingFS struct {
+	http.FileSystem
+	open int
+}
+
+type countingFile struct {
+	http.File
+	fs *countingFS
+}
+
+func (c *countingFS) Open(name string) (http.File, error) {
+	file, err := c.FileSystem.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	c.open++
+	return countingFile{file, c}, nil
+}
+
+func (f countingFile) Close() error {
+	f.fs.open--
+	return f.File.Close()
+}
+
+func Test_FileSystem_Import(t *testing.T) {
+	// The import path has a directory in it, which amber joins with OS separators.
+	views := &countingFS{FileSystem: http.FS(fstest.MapFS{
+		"index.amber":         {Data: []byte("import shared/header")},
+		"shared/header.amber": {Data: []byte("h2 Header")},
+	})}
+	engine := NewFileSystem(views, ".amber")
+
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "index", nil))
+	require.Equal(t, "<h2>Header</h2>", trim(buf.String()))
+	require.Zero(t, views.open, "Load left files open")
+}
+
+func Test_Load_Failure_Keeps_Templates(t *testing.T) {
+	views := fstest.MapFS{"index.amber": {Data: []byte("| OK")}}
+	engine := NewFileSystem(http.FS(views), ".amber")
+	engine.Reload(true)
+	require.NoError(t, engine.Load())
+
+	// A render already past PreRenderCheck must not find a half-built set.
+	views["broken.amber"] = &fstest.MapFile{Data: []byte("p #{(}")}
+	var buf bytes.Buffer
+	require.Error(t, engine.Render(&buf, "index", nil))
+	require.Contains(t, engine.Templates, "index")
+	require.NotContains(t, engine.Templates, "broken")
+}
+
+func Test_Load_Symlinked_Directory(t *testing.T) {
+	dir := t.TempDir()
+	release, views := filepath.Join(dir, "release"), filepath.Join(dir, "views")
+	require.NoError(t, os.Mkdir(release, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(release, "index.amber"), []byte("| OK"), 0o600))
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".amber").Render(&buf, "index", nil))
+	require.Equal(t, "OK", trim(buf.String()))
 }
