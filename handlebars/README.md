@@ -67,7 +67,7 @@ func main() {
 
   // Or from an embedded system
   // See github.com/gofiber/embed for examples
-  // engine := html.NewFileSystem(http.Dir("./views", ".hbs"))
+  // engine := handlebars.NewFileSystem(http.Dir("./views"), ".hbs")
 
 	// Pass the engine to the Views
 	app := fiber.New(fiber.Config{
@@ -92,3 +92,9 @@ func main() {
 }
 
 ```
+
+## Helpers
+
+Helpers added with `AddFunc` or `AddFuncMap` belong to that engine. Add them before the templates are loaded, which `fiber.New` does. They may be called from several requests at once.
+
+A helper may call `engine.Render`. The exception is when both the calling and the rendered template include a partial that the engine did not load (one registered with `raymond.RegisterPartial`) or compute a partial name, such as `{{> (lookup . "name") }}`: that render never returns.
