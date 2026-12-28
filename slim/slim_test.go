@@ -2,22 +2,18 @@ package slim
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattn/go-slim"
-	"github.com/mattn/go-slim/vm"
 )
 
 func trim(str string) string {
@@ -364,27 +360,6 @@ func Test_Include(t *testing.T) {
 	}
 }
 
-func Test_Include_Error(t *testing.T) {
-	t.Parallel()
-
-	engine := memViews(map[string]string{
-		"missing.slim": `== render("nope.slim")`,
-		"broken.slim":  `== render("partial.slim")`,
-		"partial.slim": `p = Undefined`,
-		"cycle.slim":   `== render("cycle.slim")`,
-	})
-	workDir, err := os.Getwd()
-	require.NoError(t, err)
-
-	err = engine.Render(io.Discard, "missing", nil)
-	require.ErrorIs(t, err, os.ErrNotExist)
-	require.ErrorContains(t, err, "nope.slim")
-	require.NotContains(t, err.Error(), workDir)
-
-	require.ErrorContains(t, engine.Render(io.Discard, "broken", nil), "invalid token: Undefined")
-	require.ErrorContains(t, engine.Render(io.Discard, "cycle", nil), "nested too deeply")
-}
-
 // A render function or value of the application's own hides go-slim's.
 func Test_Include_Override(t *testing.T) {
 	t.Parallel()
@@ -400,47 +375,6 @@ func Test_Include_Override(t *testing.T) {
 	buf.Reset()
 	require.NoError(t, engine.Render(&buf, "call", nil))
 	require.Equal(t, "<p>X</p>", trim(buf.String()))
-}
-
-func Test_Render_Reentrant(t *testing.T) {
-	t.Parallel()
-
-	engine := memViews(map[string]string{
-		"index.slim":   "== widget()\n== render(\"partial.slim\")\n",
-		"widget.slim":  `== render("partial.slim")`,
-		"partial.slim": `b = Title`,
-	})
-	engine.AddFunc("widget", func(...slim.Value) (slim.Value, error) {
-		var buf bytes.Buffer
-		err := engine.Render(&buf, "widget", map[string]any{"Title": "inner"})
-		return buf.String(), err
-	})
-	require.NoError(t, engine.Load())
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var wg sync.WaitGroup
-		for range 8 {
-			wg.Go(func() {
-				var buf bytes.Buffer
-				if err := engine.Render(&buf, "index", map[string]any{"Title": "outer"}); err != nil {
-					t.Error(err)
-				}
-				expect := `<div><div><b>inner</b></div></div><div><b>outer</b></div>`
-				if got := trim(buf.String()); got != expect {
-					t.Errorf("got %s", got)
-				}
-			})
-		}
-		wg.Wait()
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("a template function that renders again deadlocked")
-	}
 }
 
 func Test_Binding_Types(t *testing.T) {
@@ -481,45 +415,6 @@ func Test_AddFunc_SlimFunc(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, engine.Render(&buf, "index", nil))
 	require.Equal(t, "<p>X</p>", trim(buf.String()))
-}
-
-func Benchmark_Slim_Pages(b *testing.B) {
-	engine := New("./views", ".slim")
-	require.NoError(b, engine.Load())
-	binding := map[string]any{"Title": "Hello, World!"}
-
-	for name, layout := range map[string]string{"include": "", "layout": "layouts/main"} {
-		b.Run(name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				if err := engine.Render(io.Discard, "index", binding, layout); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-		b.Run(name+"_parallel", func(b *testing.B) {
-			b.ReportAllocs()
-			b.RunParallel(func(pb *testing.PB) {
-				for pb.Next() {
-					if err := engine.Render(io.Discard, "index", binding, layout); err != nil {
-						b.Error(err)
-						return
-					}
-				}
-			})
-		})
-	}
-}
-
-func Benchmark_Slim_Load(b *testing.B) {
-	engine := New("./views", ".slim")
-	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
-		engine.AddFunc(name, slim.ToUpper)
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		require.NoError(b, engine.Load())
-	}
 }
 
 func Test_Load_Failure_Keeps_Templates(t *testing.T) {
@@ -573,77 +468,42 @@ func Test_Include_Extension(t *testing.T) {
 	}
 }
 
-// A custom renderer reaches go-slim's render through the VM. Run with -race.
-func Test_Custom_Renderer_Include(t *testing.T) {
+// go-slim prints the error into the page.
+func Test_Include_Missing(t *testing.T) {
 	t.Parallel()
 
-	names := []string{"plain", "text", "space"}
-	engine := memViews(map[string]string{
-		"plain.slim":   "widget:",
-		"text.slim":    "/ note\nwidget: hi",
-		"space.slim":   "\u00a0widget:",
-		"partial.slim": "b = Title",
-	})
-	require.NoError(t, engine.Load())
-	renderer := func(_ io.Writer, _ *slim.Node, v *vm.VM) error {
-		val, _ := v.Get("render")
-		render, ok := val.(func(string) error)
-		if !ok {
-			return errors.New("no render function")
-		}
-		return render("partial.slim")
-	}
-	for _, name := range names {
-		engine.Templates[name].RegisterRenderer("widget", renderer)
-	}
-
-	var wg sync.WaitGroup
-	for i := range 4 * len(names) {
-		wg.Go(func() {
-			name := names[i%len(names)]
-			var buf bytes.Buffer
-			if err := engine.Render(&buf, name, customMap{"Title": "x"}); err != nil {
-				t.Errorf("%s: %v", name, err)
-			}
-			if got := trim(buf.String()); got != "<b>x</b>" {
-				t.Errorf("%s: got %s", name, got)
-			}
-		})
-	}
-	wg.Wait()
-}
-
-// A template the application added itself keeps go-slim's render. Run with -race.
-func Test_Own_Template_Include(t *testing.T) {
-	t.Parallel()
-
-	views := fstest.MapFS{
-		"own.slim":     {Data: []byte("== render(\"partial.slim\")\n== again()")},
-		"partial.slim": {Data: []byte("b = Title")},
-	}
-	own, err := slim.ParseFS(views, "own.slim")
+	workDir, err := os.Getwd()
 	require.NoError(t, err)
 
-	engine := memViews(map[string]string{"index.slim": "p ok"})
-	require.NoError(t, engine.Load())
-	own.FuncMap(slim.Funcs{"again": func(...slim.Value) (slim.Value, error) {
-		var buf bytes.Buffer
-		err := engine.Render(&buf, "index", nil)
-		return buf.String(), err
-	}})
-	engine.Templates["own"] = own
+	var buf bytes.Buffer
+	require.NoError(t, memViews(map[string]string{"index.slim": `== render("nope.slim")`}).Render(&buf, "index", nil))
+	require.Contains(t, buf.String(), "nope.slim")
+	require.NotContains(t, buf.String(), workDir)
+}
 
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			var buf bytes.Buffer
-			if err := engine.Render(&buf, "own", map[string]any{"Title": "x"}); err != nil {
-				t.Error(err)
-			}
-			if got := trim(buf.String()); got != "<div><b>x</b></div><div><p>ok</p></div>" {
-				t.Errorf("got %s", got)
-			}
-		})
+// Not parallel: it changes the working directory.
+func Test_Include_Working_Directory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.Mkdir("views", 0o750))
+	absolute := filepath.ToSlash(filepath.Join(dir, "views", "part.slim"))
+	for name, body := range map[string]string{
+		"shared.slim":         "p shared",
+		"views/part.slim":     "p part",
+		"views/index.slim":    `== render("part.slim")`,
+		"views/relative.slim": `== render("shared.slim")`,
+		"views/absolute.slim": `== render("` + absolute + `")`,
+	} {
+		require.NoError(t, os.WriteFile(name, []byte(body), 0o600))
 	}
-	wg.Wait()
+	engine := New("./views", ".slim")
+	require.NoError(t, engine.Load())
+
+	// A loaded engine keeps finding its files when the application moves on.
+	t.Chdir(t.TempDir())
+	for name, want := range map[string]string{"index": "part", "relative": "shared", "absolute": "part"} {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, name, nil))
+		require.Equal(t, "<div><p>"+want+"</p></div>", trim(buf.String()), name)
+	}
 }

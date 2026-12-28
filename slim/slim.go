@@ -1,7 +1,6 @@
 package slim
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"log"
@@ -9,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
-	"sync"
 
 	core "github.com/gofiber/template/v2"
 	"github.com/mattn/go-slim"
@@ -22,11 +19,6 @@ type Engine struct {
 	core.Engine
 	// templates
 	Templates map[string]*slim.Template
-	// what Load knows about the templates it parsed
-	pages    map[*slim.Template]page
-	includes *includer
-	// *slim.Template -> *sync.Mutex, for templates Load did not parse
-	ownLocks sync.Map
 }
 
 type slimFunc = func(...slim.Value) (slim.Value, error)
@@ -64,21 +56,13 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	// Built aside: a render that is past its own load must not see half a set.
+	// Published only once complete, so a failed reload keeps the previous set.
 	templates := make(map[string]*slim.Template)
-	pages := make(map[*slim.Template]page)
 
 	workDir, err := os.Getwd()
 	if err != nil {
-		workDir = "" // includes resolve against whatever it is by then
+		workDir = "" // partials resolve against whatever it is by then
 	}
-	includes := &includer{
-		directory: e.Directory,
-		fs:        e.FileSystem,
-		workDir:   workDir,
-		views:     make(map[string][]byte),
-	}
-	_, ownRender := e.Funcmap["render"]
 
 	// Loop trough each Directory and register template files
 	walkFn := func(path string, info os.FileInfo, err error) error {
@@ -106,26 +90,25 @@ func (e *Engine) Load() error {
 			return err
 		}
 		// Create new template associated with the current one
-		tmpl, err := slim.Parse(bytes.NewReader(buf))
+		tmpl, err := slim.ParseFS(viewFS{directory: e.Directory, workDir: workDir, files: e.FileSystem, template: buf}, "")
 		if err != nil {
 			return err
 		}
 
-		// Init func map, shared by all templates
-		if includes.funcs == nil {
-			includes.funcs = newFuncMap(e.Funcmap)
+		// Init func map
+		newFuncMap := make(slim.Funcs, len(e.Funcmap))
+		for key, val := range e.Funcmap {
+			switch fn := val.(type) {
+			case slim.Func:
+				newFuncMap[key] = fn
+			case slimFunc:
+				newFuncMap[key] = fn
+			default:
+				panic("slim: function must be compatible with slim.Func type. Slim does not support other types")
+			}
 		}
-		tmpl.FuncMap(includes.funcs)
+		tmpl.FuncMap(newFuncMap)
 		templates[name] = tmpl
-
-		file := name + e.Extension
-		includes.views[file] = buf
-		// A registered render replaces go-slim's, so nothing gets included.
-		pages[tmpl] = page{
-			file:           file,
-			includesOthers: !ownRender && bytes.Contains(buf, []byte("render")),
-			customTag:      !ownRender && customTag.Match(buf),
-		}
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
@@ -148,24 +131,9 @@ func (e *Engine) Load() error {
 	}
 
 	// A load that failed leaves Loaded unset, so the next render retries.
-	e.Templates, e.pages, e.includes = templates, pages, includes
+	e.Templates = templates
 	e.Loaded = true
 	return nil
-}
-
-func newFuncMap(funcmap map[string]any) slim.Funcs {
-	funcs := make(slim.Funcs, len(funcmap))
-	for key, val := range funcmap {
-		switch fn := val.(type) {
-		case slim.Func:
-			funcs[key] = fn
-		case slimFunc:
-			funcs[key] = fn
-		default:
-			panic("slim: function must be compatible with slim.Func type. Slim does not support other types")
-		}
-	}
-	return funcs
 }
 
 // Render will render the template by name
@@ -177,95 +145,32 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		}
 	}
 
-	// Nothing below writes to a loaded template, so the lock covers the lookups
-	// only and a template function may call Render again.
-	e.Mutex.RLock()
-	tmpl := e.lookup(name)
-	var lay view
-	hasLayout := len(layout) > 0 && layout[0] != ""
-	if hasLayout {
-		lay = e.lookup(layout[0])
-	}
-	layoutName := e.LayoutName
-	e.Mutex.RUnlock()
+	// Exclusive: go-slim's Execute writes nested templates into engine state.
+	e.Mutex.Lock()
+	defer e.Mutex.Unlock()
 
-	if tmpl.tmpl == nil {
+	tmpl := e.Templates[name]
+	if tmpl == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
-
 	binding = resolveBinding(binding)
-	if !hasLayout {
-		return tmpl.execute(out, binding)
-	}
-	if lay.tmpl == nil {
-		return fmt.Errorf("render: LayoutName %s does not exist", layout[0])
-	}
 
-	buf := bytebufferpool.Get()
-	defer bytebufferpool.Put(buf)
-	if err := tmpl.execute(buf, binding); err != nil {
-		return err
+	if len(layout) > 0 && layout[0] != "" {
+		buf := bytebufferpool.Get()
+		defer bytebufferpool.Put(buf)
+		if err := tmpl.Execute(buf, binding); err != nil {
+			return err
+		}
+		// Our own context: the caller's map must not be written to.
+		bind := core.NewViewContext(binding, 1)
+		bind[e.LayoutName] = buf.String()
+		lay := e.Templates[layout[0]]
+		if lay == nil {
+			return fmt.Errorf("render: LayoutName %s does not exist", layout[0])
+		}
+		return lay.Execute(out, bind)
 	}
-	// Our own context: the caller's map must not be written to.
-	bind := core.NewViewContext(binding, 1)
-	bind[layoutName] = buf.String()
-	return lay.execute(out, bind)
-}
-
-// customTag matches a line whose first word may be a custom tag such as "box:".
-// go-slim skips any Unicode space in front of it.
-var customTag = regexp.MustCompile(`(?m)^[\s\v\p{Z}\x{85}]*[^\s:]*:`)
-
-// page is a template parsed by Load.
-type page struct {
-	file string
-	// calls render
-	includesOthers bool
-	// may have a custom renderer, which can reach go-slim's render
-	customTag bool
-}
-
-// view is a template looked up for one render.
-type view struct {
-	page
-	tmpl     *slim.Template
-	includes *includer
-	// set for a template Load did not parse
-	lock *sync.Mutex
-}
-
-// lookup needs the engine's lock; the view it returns doesn't.
-func (e *Engine) lookup(name string) view {
-	tmpl := e.Templates[name]
-	page, loaded := e.pages[tmpl]
-	v := view{page: page, tmpl: tmpl, includes: e.includes}
-	if tmpl != nil && !loaded {
-		lock, _ := e.ownLocks.LoadOrStore(tmpl, new(sync.Mutex))
-		v.lock, _ = lock.(*sync.Mutex) //nolint:errcheck // Only *sync.Mutex is stored
-	}
-	return v
-}
-
-func (v view) execute(out io.Writer, binding any) error {
-	if v.lock != nil {
-		// go-slim's render caches includes on the template without a lock.
-		v.lock.Lock()
-		defer v.lock.Unlock()
-		return v.tmpl.Execute(out, binding)
-	}
-	if !v.includesOthers && !v.customTag || definesRender(binding) {
-		return v.tmpl.Execute(out, binding)
-	}
-	if v.includesOthers {
-		return v.includes.execute(out, v.file, binding)
-	}
-
-	// go-slim's own render would write to the shared template.
-	bind := core.NewViewContext(binding, 1)
-	bind["render"] = func(name string) error {
-		return v.includes.execute(out, name, binding)
-	}
-	return v.tmpl.Execute(out, bind)
+	return tmpl.Execute(out, binding)
 }
 
 // resolveBinding follows a pointer and turns a struct into a map of its exported

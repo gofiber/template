@@ -96,6 +96,4 @@ func main() {
 
 ## Partials
 
-`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the working directory. A partial that is missing or fails makes the whole render return an error.
-
-Renders run concurrently, so functions added with `AddFunc` must be safe for concurrent use. They may call `engine.Render` themselves.
+`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the working directory.
