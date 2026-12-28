@@ -29,11 +29,15 @@ h1 = Title
 ```
 _**./views/partials/header.slim**_
 ```html
-h2 = Header
+h2 Header
 ```
 _**./views/partials/footer.slim**_
 ```html
-h2 = Footer
+h2 Footer
+```
+_**./views/partials/meta.slim**_
+```html
+meta name="viewport" content="width=device-width"
 ```
 _**./views/layouts/main.slim**_
 ```html
@@ -41,7 +45,7 @@ doctype html
 html
   head
     title Main
-    include ../partials/meta.slim
+    == render("partials/meta.slim")
   body
     == embed
 ```
@@ -64,7 +68,7 @@ func main() {
 
 	// Or from an embedded system
 	// See github.com/gofiber/embed for examples
-	// engine := slim.NewFileSystem(http.Dir("./views", ".slim"))
+	// engine := slim.NewFileSystem(http.Dir("./views"), ".slim")
 
 	// Pass the engine to the Views
 	app := fiber.New(fiber.Config{
@@ -89,3 +93,9 @@ func main() {
 }
 
 ```
+
+## Partials
+
+`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the working directory. A partial that is missing or fails makes the whole render return an error.
+
+Renders run concurrently, so functions added with `AddFunc` must be safe for concurrent use. They may call `engine.Render` themselves.
