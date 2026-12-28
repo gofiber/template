@@ -620,3 +620,34 @@ func Test_Load_Compiler_Panic(t *testing.T) {
 
 	require.ErrorContains(t, engine.Load(), "form.pug")
 }
+
+func Test_Failed_Reload_Keeps_Templates(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"broken.pug": "p B", "page.pug": "p P"})
+	engine := New(dir, ".pug")
+	require.NoError(t, engine.Load())
+
+	// Renders already past the reload check still look their template up here.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.pug"), []byte("p= nope"), 0o600))
+	engine.Reload(true)
+	require.Error(t, engine.Render(&bytes.Buffer{}, "page", nil))
+	require.NotNil(t, engine.Templates.Lookup("page"))
+}
+
+func Test_Layout_Reuse(t *testing.T) {
+	t.Parallel()
+	engine := New(writeViews(t, map[string]string{
+		"page.pug":    "p= .",
+		"layout.pug":  "div\n  | {{embed}}{{embed}}",
+		"renamed.pug": "main\n  | {{body}}",
+	}), ".pug")
+	engine.AddFunc("body", layoutUnexpected)
+
+	// Two renders in a row reuse a pooled clone; a new layout name must not.
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", "1", "layout"))
+	require.NoError(t, engine.Render(&buf, "page", "2", "layout"))
+	engine.Layout("body")
+	require.NoError(t, engine.Render(&buf, "page", "3", "renamed"))
+	require.Equal(t, "<div><p>1</p><p>1</p></div><div><p>2</p><p>2</p></div><main><p>3</p></main>", trim(buf.String()))
+}
