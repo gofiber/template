@@ -577,26 +577,36 @@ func Test_Include_Extension(t *testing.T) {
 func Test_Custom_Renderer_Include(t *testing.T) {
 	t.Parallel()
 
-	engine := memViews(map[string]string{"index.slim": "widget:", "partial.slim": "b = Title"})
+	names := []string{"plain", "text", "space"}
+	engine := memViews(map[string]string{
+		"plain.slim":   "widget:",
+		"text.slim":    "/ note\nwidget: hi",
+		"space.slim":   "\u00a0widget:",
+		"partial.slim": "b = Title",
+	})
 	require.NoError(t, engine.Load())
-	engine.Templates["index"].RegisterRenderer("widget", func(_ io.Writer, _ *slim.Node, v *vm.VM) error {
+	renderer := func(_ io.Writer, _ *slim.Node, v *vm.VM) error {
 		val, _ := v.Get("render")
 		render, ok := val.(func(string) error)
 		if !ok {
 			return errors.New("no render function")
 		}
 		return render("partial.slim")
-	})
+	}
+	for _, name := range names {
+		engine.Templates[name].RegisterRenderer("widget", renderer)
+	}
 
 	var wg sync.WaitGroup
-	for range 8 {
+	for i := range 4 * len(names) {
 		wg.Go(func() {
+			name := names[i%len(names)]
 			var buf bytes.Buffer
-			if err := engine.Render(&buf, "index", customMap{"Title": "x"}); err != nil {
-				t.Error(err)
+			if err := engine.Render(&buf, name, customMap{"Title": "x"}); err != nil {
+				t.Errorf("%s: %v", name, err)
 			}
 			if got := trim(buf.String()); got != "<b>x</b>" {
-				t.Errorf("got %s", got)
+				t.Errorf("%s: got %s", name, got)
 			}
 		})
 	}

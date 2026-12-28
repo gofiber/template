@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 
 	core "github.com/gofiber/template/v2"
 	"github.com/mattn/go-slim"
@@ -118,7 +119,7 @@ func (e *Engine) Load() error {
 		includes.views[file] = buf
 		// A registered render replaces go-slim's, so nothing gets included.
 		includesOthers := bytes.Contains(buf, []byte("render"))
-		if !ownRender && (includesOthers || bytes.ContainsRune(buf, ':')) {
+		if !ownRender && (includesOthers || customTag.Match(buf)) {
 			pages[tmpl] = page{file: file, includesOthers: includesOthers}
 		}
 
@@ -206,6 +207,10 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 	bind[layoutName] = buf.String()
 	return lay.execute(out, bind)
 }
+
+// customTag matches a line whose first word may be a custom tag such as "box:".
+// go-slim skips any Unicode space in front of it.
+var customTag = regexp.MustCompile(`(?m)^[\s\v\p{Z}\x{85}]*[^\s:]*:`)
 
 // page is a template that may reach go-slim's render function.
 type page struct {
