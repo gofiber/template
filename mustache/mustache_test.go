@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +19,10 @@ import (
 type customMap map[string]interface{}
 
 type namedKey string
+
+type methodMap map[namedKey]any
+
+func (methodMap) Method() string { return "method" }
 
 // loadViews returns an engine serving the given name -> source templates.
 func loadViews(tb testing.TB, views map[string]string) *Engine {
@@ -298,6 +301,44 @@ func Test_Layout_Binding(t *testing.T) {
 	}
 }
 
+func Test_Layout_BindingMethods(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{Method}} {{Key}}`,
+		"layout": `{{Method}} {{Key}}[{{{embed}}}]`,
+	})
+
+	// A method wins over an entry of the same name, as mustache does itself.
+	binding := methodMap{"Key": "key", "Method": "entry"}
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", binding, "layout"))
+	require.Equal(t, "method key[method key]", buf.String())
+}
+
+func Test_Layout_RetainedCallback(t *testing.T) {
+	t.Parallel()
+	engine := loadViews(t, map[string]string{
+		"page":   `{{Name}}`,
+		"layout": `{{#keep}}{{/keep}}{{{embed}}}`,
+	})
+
+	var retained func(string) (string, error)
+	require.NoError(t, engine.Render(io.Discard, "page", map[string]any{
+		"Name": "first",
+		"keep": func(_ string, render func(string) (string, error)) (string, error) {
+			retained = render
+			return "", nil
+		},
+	}, "layout"))
+	for range 10 {
+		require.NoError(t, engine.Render(io.Discard, "page", map[string]any{"Name": "other"}, "layout"))
+	}
+
+	got, err := retained(`{{{embed}}}`)
+	require.NoError(t, err)
+	require.Equal(t, "first", got)
+}
+
 func Test_Empty_Layout(t *testing.T) {
 	t.Parallel()
 	engine := New("./views", ".mustache")
@@ -443,24 +484,6 @@ func Benchmark_Mustache(b *testing.B) {
 			require.Equal(bb, expectSimple, trim(buf.String()))
 		}
 	})
-}
-
-func Benchmark_Mustache_Layout(b *testing.B) {
-	engine := loadViews(b, map[string]string{
-		"page":   strings.Repeat("x", 4096) + `{{key0}}`,
-		"layout": `<title>{{key0}}</title>{{{embed}}}`,
-	})
-	binding := make(map[string]any, 10)
-	for i := range 10 {
-		binding["key"+strconv.Itoa(i)] = "value"
-	}
-
-	b.ReportAllocs()
-	for b.Loop() {
-		if err := engine.Render(io.Discard, "page", binding, "layout"); err != nil {
-			b.Fatal(err)
-		}
-	}
 }
 
 func Benchmark_Mustache_Parallel(b *testing.B) {

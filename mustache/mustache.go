@@ -291,9 +291,9 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 	if tmpl == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
-	binding = viewContext(binding)
+	contexts := appendContexts(make([]any, 0, 3), binding)
 	if !hasLayout {
-		return tmpl.FRender(out, binding)
+		return tmpl.FRender(out, contexts...)
 	}
 	if lay == nil {
 		return fmt.Errorf("render: layout %s does not exist", layout[0])
@@ -301,28 +301,42 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 
 	buf := bytebufferpool.Get()
 	defer bytebufferpool.Put(buf)
-	if err := tmpl.FRender(buf, binding); err != nil {
+	if err := tmpl.FRender(buf, contexts...); err != nil {
 		return err
 	}
 
 	// Contexts are searched in order, so the page wins over a user value of the
-	// same name. buf outlives the render, so the page is not copied.
-	embed := map[string]string{layoutName: utils.UnsafeString(buf.B)}
-	return lay.FRender(out, embed, binding)
+	// same name. It is copied because a lambda may keep its render callback, and
+	// with it the contexts, after buf went back to the pool.
+	embed := map[string]string{layoutName: buf.String()}
+	return lay.FRender(out, slices.Insert(contexts, 0, any(embed))...)
 }
 
-// viewContext converts maps keyed by a named string type, which mustache cannot
-// look names up in. Any other binding is returned as is.
-func viewContext(binding any) any {
+// appendContexts appends the contexts mustache searches for binding. It cannot look
+// names up in a map keyed by a named string type, so those entries are copied into
+// a plain map, searched before the binding's own methods.
+func appendContexts(contexts []any, binding any) []any {
 	typ := reflect.TypeOf(binding)
+	elem := typ
 	if typ != nil && typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
+		elem = typ.Elem()
 	}
-	if typ == nil || typ.Kind() != reflect.Map {
-		return binding
+	if elem == nil || elem.Kind() != reflect.Map {
+		return append(contexts, binding)
 	}
-	if key := typ.Key(); key.Kind() != reflect.String || key == reflect.TypeFor[string]() {
-		return binding
+	if key := elem.Key(); key.Kind() != reflect.String || key == reflect.TypeFor[string]() {
+		return append(contexts, binding)
 	}
-	return core.NewViewContext(binding, 0)
+
+	entries := core.NewViewContext(binding, 0)
+	if typ.NumMethod() == 0 {
+		return append(contexts, entries)
+	}
+	for method := range typ.Methods() {
+		// Mustache calls methods without arguments, ahead of an entry of that name.
+		if method.Type.NumIn() == 1 {
+			delete(entries, method.Name)
+		}
+	}
+	return append(contexts, entries, binding)
 }
