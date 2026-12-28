@@ -711,3 +711,72 @@ func Test_Layout_RepeatedEmbed(t *testing.T) {
 	require.NoError(t, engine.Render(&buf, "page", nil, "twice", "outer"))
 	require.Equal(t, "A[1]P[2]P[3]B[1]P[2]P[3]C", trim(buf.String()))
 }
+
+func Test_Load_TemplateNamedLikeDirectory(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp(".", "m")
+	require.NoError(t, err)
+
+	defer func() {
+		err := os.RemoveAll(dir)
+		require.NoError(t, err)
+	}()
+
+	// "a" is loaded before the template named like the directory, "z" after it.
+	dir = filepath.Base(dir)
+	names := []string{"a", dir, "z"}
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".html"), []byte(name), 0o600))
+	}
+
+	engine := New(dir, ".html")
+	for _, name := range names {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, name, nil))
+		require.Equal(t, name, buf.String())
+	}
+}
+
+func Test_Layout_CustomName(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "page.html"), []byte("P"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "layout.html"), []byte("[{{content}}]"), 0o600))
+
+	engine := New(dir, ".html")
+	engine.Layout("content")
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "page", nil, "layout"))
+	require.Equal(t, "[P]", buf.String())
+
+	// A function registered under the layout name wins outside a layout render.
+	engine = New(dir, ".html")
+	engine.AddFunc("content", func() string { return "CUSTOM" })
+	require.NoError(t, engine.Render(&buf, "page", nil, "layout"))
+	engine.Layout("content")
+	buf.Reset()
+	require.NoError(t, engine.Render(&buf, "layout", nil))
+	require.Equal(t, "[CUSTOM]", buf.String())
+
+	// The new name also reaches sets pooled under the old one.
+	buf.Reset()
+	require.NoError(t, engine.Render(&buf, "page", nil, "layout"))
+	require.Equal(t, "[P]", buf.String())
+}
+
+func Test_Reload_FailureKeepsLastSet(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "a.html")
+	require.NoError(t, os.WriteFile(broken, []byte("A"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.html"), []byte("B"), 0o600))
+
+	engine := New(dir, ".html")
+	engine.Reload(true)
+	require.NoError(t, engine.Load())
+
+	// A render that loaded before the failure still reads engine.Templates.
+	require.NoError(t, os.WriteFile(broken, []byte("{{"), 0o600))
+	require.ErrorContains(t, engine.Render(&bytes.Buffer{}, "b", nil), "unclosed action")
+	require.NotNil(t, engine.Templates.Lookup("b"))
+}

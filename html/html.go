@@ -80,13 +80,19 @@ func (e *Engine) Load() error {
 		return nil
 	}
 
-	e.Templates = template.New(e.Directory)
+	// Published only once complete: a failed reload must not hand its partial
+	// set to a concurrent render. No template file can be named "/", so none
+	// replaces the root.
+	templates := template.New("/")
 
 	// Set template settings
-	e.Templates.Delims(e.Left, e.Right)
-	e.Templates.Funcs(e.Funcmap)
+	templates.Delims(e.Left, e.Right)
+	// The parser needs the layout function under its current name; a function
+	// registered under that name wins.
+	templates.Funcs(map[string]any{e.LayoutName: layoutUnexpected})
+	templates.Funcs(e.Funcmap)
 	// Set on the root before parsing, so every template and clone inherits it.
-	e.Templates.Option(e.options...)
+	templates.Option(e.options...)
 
 	walkFn := func(path string, info os.FileInfo, err error) error {
 		// Return error if exist
@@ -119,7 +125,7 @@ func (e *Engine) Load() error {
 
 		// Create new template associated with the current one
 		// This enable use to invoke other templates {{ template .. }}
-		_, err = e.Templates.New(name).Parse(utils.UnsafeString(buf))
+		_, err = templates.New(name).Parse(utils.UnsafeString(buf))
 		if err != nil {
 			return err
 		}
@@ -140,10 +146,11 @@ func (e *Engine) Load() error {
 	if err != nil {
 		return err
 	}
-	if e.pristine, err = e.Templates.Clone(); err != nil {
+	pristine, err := templates.Clone()
+	if err != nil {
 		return err
 	}
-	e.pool = &sync.Pool{}
+	e.Templates, e.pristine, e.pool = templates, pristine, &sync.Pool{}
 
 	// A load that failed leaves Loaded unset, so the next render retries.
 	e.Loaded = true
@@ -175,72 +182,75 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		return tmpl.Execute(out, binding)
 	}
 
-	// The embed closure holds this render's writer, so it goes into a private clone.
+	// The layout function writes to this render's writer, so it needs a private clone.
 	if pristine == nil {
 		pristine = templates
 	}
-	// A pooled set always gets this render's chain before executing.
-	var set *template.Template
+	var set *layoutSet
 	if pool != nil {
-		if pooled, ok := pool.Get().(*template.Template); ok {
+		// A set bound under an older LayoutName is dropped.
+		if pooled, ok := pool.Get().(*layoutSet); ok && pooled.layoutName == layoutName {
 			set = pooled
 		}
 	}
 	if set == nil {
-		var cerr error
-		if set, cerr = pristine.Clone(); cerr != nil {
-			return fmt.Errorf("render: %w", cerr)
+		clone, err := pristine.Clone()
+		if err != nil {
+			return fmt.Errorf("render: %w", err)
 		}
+		set = &layoutSet{templates: clone, layoutName: layoutName}
+		clone.Funcs(map[string]any{layoutName: set.embed})
 	}
 	if pool != nil {
-		// The closures hold this render's writer; the sentinel replaces them in the pool.
 		defer func() {
-			set.Funcs(map[string]any{layoutName: layoutUnexpected})
+			// Nothing of this render may stay reachable from the pool.
+			clear(set.chain)
+			set.chain, set.out, set.binding = set.chain[:0], nil, nil
 			pool.Put(set)
 		}()
 	}
 
-	tmpl := set.Lookup(name)
+	tmpl := set.templates.Lookup(name)
 	if tmpl == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
-
-	// construct a nested render function to embed templates in layouts
-	render := renderFuncCreate(layoutName, out, binding, tmpl, nil)
+	set.chain = append(set.chain, tmpl)
 	for _, layName := range layout {
 		if layName == "" {
 			break
 		}
-		lay := set.Lookup(layName)
+		lay := set.templates.Lookup(layName)
 		if lay == nil {
 			return fmt.Errorf("render: LayoutName %s does not exist", layName)
 		}
-		render = renderFuncCreate(layoutName, out, binding, lay, render)
+		set.chain = append(set.chain, lay)
 	}
-	return render()
+	set.out, set.binding, set.depth = out, binding, len(set.chain)-1
+	return set.chain[set.depth].Execute(out, binding)
 }
 
-// renderFuncCreate renders tmpl with childRenderFunc as the layout function;
-// the innermost gets layoutUnexpected, so a self-embedding template fails.
-func renderFuncCreate(layoutName string, out io.Writer, binding any, tmpl *template.Template, childRenderFunc func() error) func() error {
-	return func() error {
-		embed := any(layoutUnexpected)
-		if childRenderFunc != nil {
-			// The function map is shared by every template in the set, so the
-			// child's own binding overwrites this one while it executes. The
-			// closure rebinds itself when the child returns: a layout may use
-			// the embed action more than once.
-			var embedFunc func() (string, error)
-			embedFunc = func() (string, error) {
-				err := childRenderFunc()
-				tmpl.Funcs(map[string]any{layoutName: embedFunc})
-				return "", err
-			}
-			embed = embedFunc
-		}
-		tmpl.Funcs(map[string]any{
-			layoutName: embed,
-		})
-		return tmpl.Execute(out, binding)
+// layoutSet is a private clone of the templates for one layout render at a
+// time. Its layout function is bound once and reads the render from here, so a
+// render does not have to rebind it.
+type layoutSet struct {
+	templates  *template.Template
+	layoutName string
+	out        io.Writer
+	binding    any
+	// chain is the page followed by its layouts, innermost first; depth is the
+	// index of the one executing.
+	chain []*template.Template
+	depth int
+}
+
+// embed is the layout function: it renders the next template inwards. The page
+// has none, so a page that embeds itself fails.
+func (s *layoutSet) embed() (string, error) {
+	if s.depth == 0 {
+		return layoutUnexpected()
 	}
+	s.depth--
+	// A layout may embed more than once.
+	defer func() { s.depth++ }()
+	return "", s.chain[s.depth].Execute(s.out, s.binding)
 }
