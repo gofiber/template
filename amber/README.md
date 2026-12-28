@@ -61,7 +61,7 @@ func main() {
 
   // Or from an embedded system
   // See github.com/gofiber/embed for examples
-  // engine := html.NewFileSystem(http.Dir("./views", ".amber"))
+  // engine := amber.NewFileSystem(http.Dir("./views"), ".amber")
 
 	// Pass the engine to the Views
 	app := fiber.New(fiber.Config{
