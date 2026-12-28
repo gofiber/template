@@ -429,6 +429,22 @@ func Test_Template_Names(t *testing.T) {
 	}
 }
 
+func Test_Template_Names_Render_Order(t *testing.T) {
+	t.Parallel()
+
+	engine := New(writeViews(t, map[string]string{
+		"page.jet":      `jet`,
+		"page.html.jet": `html`,
+	}), ".jet")
+
+	// A template that is already cached must not answer for another name.
+	for _, tc := range [][2]string{{"page.html.jet", "html"}, {"page", "jet"}, {"page.html", "html"}} {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, tc[0], nil))
+		require.Equal(t, tc[1], buf.String(), tc[0])
+	}
+}
+
 func Test_Layout_Embed(t *testing.T) {
 	t.Parallel()
 
@@ -437,9 +453,11 @@ func Test_Layout_Embed(t *testing.T) {
 		"self.jet":          `{{ embed() }}`,
 		"broken.jet":        `broken{{ Missing }}`,
 		"flaky.jet":         `{{ flaky() }}`,
+		"panics.jet":        `{{ panics() }}`,
 		"layouts/once.jet":  `<{{ embed() }}>`,
 		"layouts/twice.jet": `<{{ embed() }}|{{ embed() }}>`,
 		"layouts/try.jet":   `<{{ try }}a-{{ embed() }}-b{{ catch }}caught{{ end }}>`,
+		"layouts/retry.jet": `<{{ try }}{{ embed() }}{{ catch }}caught{{ end }}|{{ embed() }}>`,
 	}), ".jet")
 	calls := 0
 	engine.AddFunc("flaky", func() string {
@@ -448,10 +466,19 @@ func Test_Layout_Embed(t *testing.T) {
 		}
 		return "ok"
 	})
+	panicked := false
+	engine.AddFunc("panics", func() string {
+		if !panicked {
+			panicked = true
+			panic("not an error") // jet lets this through Execute
+		}
+		return "ok"
+	})
 
 	for _, tc := range []struct{ page, layout, expect, err string }{
 		{page: "page", layout: "twice", expect: "<page|page>"},
 		{page: "page", layout: "try", expect: "<a-page-b>"},
+		{page: "panics", layout: "retry", expect: "<caught|ok>"},
 		{page: "self", layout: "once", expect: "<", err: "embedded recursively"},
 		// The layout stops where the page failed.
 		{page: "broken", layout: "once", expect: "<broken", err: "Missing"},

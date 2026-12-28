@@ -93,6 +93,7 @@ func (e *Engine) Load() error {
 	// e.Templates = jet.NewHTMLSet(e.Directory)
 	var loader jet.Loader
 	var err error
+	opts := []jet.Option{jet.WithDelims(e.Left, e.Right)}
 
 	if e.FileSystem != nil {
 		loader, err = httpfs.NewLoader(e.FileSystem)
@@ -102,21 +103,15 @@ func (e *Engine) Load() error {
 		loader = fsLoader{Loader: loader, fs: e.FileSystem}
 	} else {
 		loader = jet.NewInMemLoader()
+		// The walk registers every name a template goes by. Trying extensions
+		// would let a cached page.html.jet answer for page.
+		opts = append(opts, jet.WithTemplateNameExtensions([]string{""}))
 	}
 
-	var templates *jet.Set
 	if e.Verbose {
-		templates = jet.NewSet(
-			loader,
-			jet.WithDelims(e.Left, e.Right),
-			jet.InDevelopmentMode(),
-		)
-	} else {
-		templates = jet.NewSet(
-			loader,
-			jet.WithDelims(e.Left, e.Right),
-		)
+		opts = append(opts, jet.InDevelopmentMode())
 	}
+	templates := jet.NewSet(loader, opts...)
 
 	for name, fn := range e.Funcmap {
 		templates.AddGlobal(name, fn)
@@ -152,9 +147,9 @@ func (e *Engine) Load() error {
 			return err
 		}
 
-		// Keep the extension: jet tries it on names without one, so a template
-		// is found under both, as it is with a file system.
+		// Found with and without the extension, as with a file system.
 		l.Set(name+e.Extension, utils.UnsafeString(buf))
+		l.Set(name, utils.UnsafeString(buf))
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
 		}
@@ -216,9 +211,10 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 				panic(errors.New("content embedded recursively"))
 			}
 			embedded = true
+			// Deferred, as jet lets a panic that is not an error through Execute.
+			defer func() { embedded = false }()
 			// The runtime's writer is not out while the layout is in a try block.
 			err := tmpl.Execute(args.Runtime().Writer, bind, nil)
-			embedded = false
 			if err != nil {
 				// Panicking is how a jet function fails the template calling it.
 				renderingError = err
