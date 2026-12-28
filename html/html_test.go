@@ -775,7 +775,7 @@ func Test_Reload_FailureKeepsLastSet(t *testing.T) {
 	engine.Reload(true)
 	require.NoError(t, engine.Load())
 
-	// A render that loaded before the failure still reads engine.Templates.
+	// The failed reload must leave the last complete set published.
 	require.NoError(t, os.WriteFile(broken, []byte("{{"), 0o600))
 	require.ErrorContains(t, engine.Render(&bytes.Buffer{}, "b", nil), "unclosed action")
 	require.NotNil(t, engine.Templates.Lookup("b"))
