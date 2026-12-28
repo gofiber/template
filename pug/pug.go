@@ -69,10 +69,13 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = template.New(e.Directory)
+	// No template can be named "/", so none replaces the root of the set.
+	e.Templates = template.New("/")
 
 	// Set template settings
 	e.Templates.Delims(e.Left, e.Right)
+	// Layout may have renamed the layout function; one the user registered wins.
+	e.Templates.Funcs(map[string]any{e.LayoutName: layoutUnexpected})
 	e.Templates.Funcs(e.Funcmap)
 
 	walkFn := func(path string, info os.FileInfo, err error) error {
@@ -103,24 +106,23 @@ func (e *Engine) Load() error {
 
 		// Create new template associated with the current one
 		// This enable use to invoke other templates {{ template .. }}
-		var pug string
-		if e.FileSystem != nil {
-			pug, err = jade.ParseWithFileSystem(path, buf, e.FileSystem)
-		} else {
-			pug, err = jade.Parse(path, buf)
-		}
+		pug, err := compile(path, buf, e.FileSystem)
 		if err != nil {
 			return err
 		}
-		_, err = e.Templates.New(name).Parse(hpp.PrPrint(pug))
-		if err != nil {
-			return err
+		tmpl := e.Templates.New(name)
+		if _, err = tmpl.Parse(prettyPrint(pug)); err != nil {
+			// hpp breaks lines at tags inside quoted strings too; the markup it
+			// was given may still parse.
+			if _, rawErr := tmpl.Parse(pug); rawErr != nil {
+				return err
+			}
 		}
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
 		}
-		return err
+		return nil
 	}
 
 	var err error
@@ -140,6 +142,53 @@ func (e *Engine) Load() error {
 	// A load that failed leaves Loaded unset, so the next render retries.
 	e.Loaded = true
 	return nil
+}
+
+// compile turns pug into html/template source. jade panics on some templates,
+// which has to fail the load rather than the process.
+func compile(path string, src []byte, fs http.FileSystem) (out string, err error) { //nolint:nonamedreturns // set by the deferred recover
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("failed to compile %s: %v", path, r)
+		}
+	}()
+	if fs != nil {
+		return jade.ParseWithFileSystem(path, src, includeFS{fs})
+	}
+	return jade.Parse(path, src)
+}
+
+// prettyPrint indents markup. hpp panics when more tags are closed than opened,
+// as in a footer partial; such markup is returned as it is.
+func prettyPrint(markup string) (out string) { //nolint:nonamedreturns // set by the deferred recover
+	defer func() {
+		if recover() != nil {
+			out = markup
+		}
+	}()
+	return hpp.PrPrint(markup)
+}
+
+// includeFS resolves includes without an extension. jade looks for those on
+// disk, even when it reads from a file system.
+type includeFS struct {
+	http.FileSystem
+}
+
+// Open opens name, or name.jade or name.pug if name has no extension.
+func (fs includeFS) Open(name string) (http.File, error) {
+	file, err := fs.FileSystem.Open(name)
+	if err == nil {
+		return file, nil
+	}
+	if errors.Is(err, os.ErrNotExist) && filepath.Ext(name) == "" {
+		for _, ext := range []string{".jade", ".pug"} {
+			if file, extErr := fs.FileSystem.Open(name + ext); extErr == nil {
+				return file, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("failed to open include: %w", err)
 }
 
 // Render will render the template by name
