@@ -19,8 +19,9 @@ import (
 )
 
 // partialTag matches the start of every include, and captures its name if that
-// is plainly static: a quoted string or a path.
-var partialTag = regexp.MustCompile(`\{\{~?>(?:\s*(?:"([^"\\{}\n]+)"|'([^'\\{}\n]+)'|([A-Za-z_][\w-]*(?:[/.][A-Za-z_][\w-]*)*))(?:\s*[~}]|\s+[^\s/.{]))?`)
+// is plainly static: a quoted string or a path. To raymond, only space, tab and
+// newline separate tokens.
+var partialTag = regexp.MustCompile(`\{\{~?>(?:[ \t\n]*(?:"([^"\\{}\n]+)"|'([^'\\{}\n]+)'|([A-Za-z_][\w-]*(?:[/.][A-Za-z_][\w-]*)*))(?:[ \t\n]*[~}]|[ \t\n]+(?:[^\s/.{]|\.[ \t\n~}/.])))?`)
 
 // Engine struct
 type Engine struct {
@@ -155,7 +156,8 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		}
 	}
 
-	// Renders execute without the engine lock, so a helper may call Render again.
+	// Renders execute without the engine lock, so a helper may call Render again,
+	// unless both templates need globalsMutex.
 	e.Mutex.RLock()
 	templates, selfContained := e.Templates, e.selfContained
 	layoutName := e.LayoutName

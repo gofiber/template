@@ -434,6 +434,18 @@ func Test_GlobalPartial_Parallel(t *testing.T) {
 	wg.Wait()
 }
 
+func Test_FindPartials(t *testing.T) {
+	t.Parallel()
+	for source, want := range map[string]partialRefs{
+		`{{name}}`: {},
+		`{{> a}}{{~> 'b/c' ~}}{{#if x}}{{> "d e" k=1}}{{/if}}{{>f.g .}}`: {names: []string{"a", "b/c", "d e", "f.g"}},
+		`{{> (lookup . "a")}}`: {dynamic: true},
+		"{{> a\rb}}":           {dynamic: true}, // one name to raymond
+	} {
+		require.Equal(t, want, findPartials(source), source)
+	}
+}
+
 type embeddedBinding struct{ Site string }
 
 type structBinding struct {
