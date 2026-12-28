@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sync"
 
 	core "github.com/gofiber/template/v2"
 	"github.com/mattn/go-slim"
@@ -21,9 +22,11 @@ type Engine struct {
 	core.Engine
 	// templates
 	Templates map[string]*slim.Template
-	// templates that need more than a plain Execute
+	// what Load knows about the templates it parsed
 	pages    map[*slim.Template]page
 	includes *includer
+	// *slim.Template -> *sync.Mutex, for templates Load did not parse
+	ownLocks sync.Map
 }
 
 type slimFunc = func(...slim.Value) (slim.Value, error)
@@ -118,9 +121,10 @@ func (e *Engine) Load() error {
 		file := name + e.Extension
 		includes.views[file] = buf
 		// A registered render replaces go-slim's, so nothing gets included.
-		includesOthers := bytes.Contains(buf, []byte("render"))
-		if !ownRender && (includesOthers || customTag.Match(buf)) {
-			pages[tmpl] = page{file: file, includesOthers: includesOthers}
+		pages[tmpl] = page{
+			file:           file,
+			includesOthers: !ownRender && bytes.Contains(buf, []byte("render")),
+			customTag:      !ownRender && customTag.Match(buf),
 		}
 
 		if e.Verbose {
@@ -212,11 +216,13 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 // go-slim skips any Unicode space in front of it.
 var customTag = regexp.MustCompile(`(?m)^[\s\v\p{Z}\x{85}]*[^\s:]*:`)
 
-// page is a template that may reach go-slim's render function.
+// page is a template parsed by Load.
 type page struct {
 	file string
-	// calls render itself; otherwise only a custom renderer for a "tag:" could
+	// calls render
 	includesOthers bool
+	// may have a custom renderer, which can reach go-slim's render
+	customTag bool
 }
 
 // view is a template looked up for one render.
@@ -224,16 +230,30 @@ type view struct {
 	page
 	tmpl     *slim.Template
 	includes *includer
+	// set for a template Load did not parse
+	lock *sync.Mutex
 }
 
 // lookup needs the engine's lock; the view it returns doesn't.
 func (e *Engine) lookup(name string) view {
 	tmpl := e.Templates[name]
-	return view{tmpl: tmpl, includes: e.includes, page: e.pages[tmpl]}
+	page, loaded := e.pages[tmpl]
+	v := view{page: page, tmpl: tmpl, includes: e.includes}
+	if tmpl != nil && !loaded {
+		lock, _ := e.ownLocks.LoadOrStore(tmpl, new(sync.Mutex))
+		v.lock, _ = lock.(*sync.Mutex) //nolint:errcheck // Only *sync.Mutex is stored
+	}
+	return v
 }
 
 func (v view) execute(out io.Writer, binding any) error {
-	if v.file == "" || definesRender(binding) {
+	if v.lock != nil {
+		// go-slim's render caches includes on the template without a lock.
+		v.lock.Lock()
+		defer v.lock.Unlock()
+		return v.tmpl.Execute(out, binding)
+	}
+	if !v.includesOthers && !v.customTag || definesRender(binding) {
 		return v.tmpl.Execute(out, binding)
 	}
 	if v.includesOthers {

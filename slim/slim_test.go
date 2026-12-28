@@ -612,3 +612,38 @@ func Test_Custom_Renderer_Include(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A template the application added itself keeps go-slim's render. Run with -race.
+func Test_Own_Template_Include(t *testing.T) {
+	t.Parallel()
+
+	views := fstest.MapFS{
+		"own.slim":     {Data: []byte("== render(\"partial.slim\")\n== again()")},
+		"partial.slim": {Data: []byte("b = Title")},
+	}
+	own, err := slim.ParseFS(views, "own.slim")
+	require.NoError(t, err)
+
+	engine := memViews(map[string]string{"index.slim": "p ok"})
+	require.NoError(t, engine.Load())
+	own.FuncMap(slim.Funcs{"again": func(...slim.Value) (slim.Value, error) {
+		var buf bytes.Buffer
+		err := engine.Render(&buf, "index", nil)
+		return buf.String(), err
+	}})
+	engine.Templates["own"] = own
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			var buf bytes.Buffer
+			if err := engine.Render(&buf, "own", map[string]any{"Title": "x"}); err != nil {
+				t.Error(err)
+			}
+			if got := trim(buf.String()); got != "<div><b>x</b></div><div><p>ok</p></div>" {
+				t.Errorf("got %s", got)
+			}
+		})
+	}
+	wg.Wait()
+}
