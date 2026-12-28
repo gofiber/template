@@ -21,11 +21,11 @@ go get github.com/gofiber/template/ace/v3
 
 _**./views/index.ace**_
 ```html
-= include ./views/partials/header .
+= include partials/header .
 
 h1 {{.Title}}
 
-= include ./views/partials/footer .
+= include partials/footer .
 ```
 _**./views/partials/header.ace**_
 ```html
@@ -61,7 +61,7 @@ func main() {
 
   // Or from an embedded system
   // See github.com/gofiber/embed for examples
-  // engine := html.NewFileSystem(http.Dir("./views", ".ace"))
+  // engine := ace.NewFileSystem(http.Dir("./views"), ".ace")
 
 	// Pass the engine to the Views
 	app := fiber.New(fiber.Config{
