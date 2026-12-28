@@ -245,7 +245,9 @@ func Benchmark_Handlebars_Parallel(b *testing.B) {
 	expectSimple := `<h1>Hello, Parallel!</h1>`
 	expectExtended := `<!DOCTYPE html><html><head><title>Main</title></head><body><h2>Header</h2><h1>Hello, Admin!</h1><h2>Footer</h2></body></html>`
 	engine := New("./views", ".hbs")
-	// Note we don't register isAdmin again because handlebars does not support re-registering helpers
+	engine.AddFunc("isAdmin", func(user string) bool {
+		return user == "admin"
+	})
 	require.NoError(b, engine.Load())
 
 	b.Run("simple", func(bb *testing.B) {
