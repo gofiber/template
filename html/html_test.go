@@ -780,3 +780,19 @@ func Test_Reload_FailureKeepsLastSet(t *testing.T) {
 	require.ErrorContains(t, engine.Render(&bytes.Buffer{}, "b", nil), "unclosed action")
 	require.NotNil(t, engine.Templates.Lookup("b"))
 }
+
+func Test_Load_SymlinkedDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	require.NoError(t, os.Mkdir(release, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(release, "index.html"), []byte("OK"), 0o600))
+	views := filepath.Join(dir, "views")
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".html").Render(&buf, "index", nil))
+	require.Equal(t, "OK", buf.String())
+}
