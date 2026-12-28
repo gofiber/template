@@ -347,6 +347,19 @@ func writeViews(tb testing.TB, views map[string]string) string {
 	return dir
 }
 
+func Test_SymlinkedDirectory(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"release/index": `linked`})
+	views := filepath.Join(dir, "views")
+	if err := os.Symlink(filepath.Join(dir, "release"), views); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".hbs").Render(&buf, "index", nil))
+	require.Equal(t, "linked", buf.String())
+}
+
 func Test_AddFunc_PerEngine(t *testing.T) {
 	t.Parallel()
 	dir := writeViews(t, map[string]string{
