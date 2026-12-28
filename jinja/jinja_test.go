@@ -116,6 +116,17 @@ func Test_Load_MissingDirectory(t *testing.T) {
 	require.Error(t, engine.Render(&buf, "index", nil))
 }
 
+func Test_Load_SymlinkedDirectory(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"release/index.jinja": "ok"})
+	views := filepath.Join(dir, "views")
+	if err := os.Symlink(filepath.Join(dir, "release"), views); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	require.Equal(t, "ok", render(t, New(views, ".jinja"), "index", nil))
+}
+
 func Test_FileSystem(t *testing.T) {
 	t.Parallel()
 	engine := NewFileSystem(http.Dir("./views"), ".jinja")

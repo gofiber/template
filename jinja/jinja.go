@@ -90,7 +90,12 @@ func (e *Engine) Load() error {
 	if e.FileSystem != nil {
 		err = core.Walk(e.FileSystem, e.Directory, walkFn)
 	} else {
-		err = filepath.Walk(e.Directory, walkFn)
+		root := e.Directory
+		if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// Walk follows a symlink only if the path ends in a separator.
+			root += string(filepath.Separator)
+		}
+		err = filepath.Walk(root, walkFn)
 	}
 	if err != nil {
 		return err
