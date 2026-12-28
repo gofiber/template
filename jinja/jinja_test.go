@@ -174,6 +174,16 @@ func Test_Binding_Types(t *testing.T) {
 	require.Equal(t, map[string]any{"Title": helloWorld}, binding)
 }
 
+func Test_Binding_NotModified(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"set.jinja": `{% set Title = "changed" %}{% set Added = 1 %}{{ Title }}`})
+	engine := New(dir, ".jinja")
+
+	binding := customMap{"Title": "original"}
+	require.Equal(t, "changed", render(t, engine, "set", binding))
+	require.Equal(t, customMap{"Title": "original"}, binding)
+}
+
 func Test_XSS(t *testing.T) {
 	t.Parallel()
 	engine := New("./views", ".jinja")
@@ -269,6 +279,20 @@ func Test_Load_Retry(t *testing.T) {
 	require.Equal(t, "OK-2", render(t, engine, "index", map[string]any{"Title": "2"}))
 }
 
+func Test_Load_Failure_KeepsTemplates(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{"index.jinja": "ok", "other.jinja": "ok"})
+	engine := New(dir, ".jinja")
+	engine.Reload(true)
+	require.NoError(t, engine.Load())
+	loaded := engine.Templates["index"]
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.jinja"), []byte(`{% if %}`), 0o600))
+	require.ErrorContains(t, engine.Render(io.Discard, "index", nil), "failed to parse template")
+	require.Len(t, engine.Templates, 2)
+	require.Same(t, loaded, engine.Templates["index"])
+}
+
 func Test_Render_Failure_Writes_Nothing(t *testing.T) {
 	t.Parallel()
 	dir := writeViews(t, map[string]string{
@@ -330,6 +354,51 @@ func Test_Include_StaysInsideViews(t *testing.T) {
 	}
 	require.Equal(t, "PARTIAL", render(t, engine, "sub/relative", nil))
 	require.Equal(t, "PARTIAL", render(t, engine, "sub/dotdot", nil))
+}
+
+func Test_Include(t *testing.T) {
+	t.Parallel()
+	dir := writeViews(t, map[string]string{
+		"value.jinja":   `{{ Title }}`,
+		"set.jinja":     `{% set Title = "changed" %}`,
+		"parent.jinja":  `({% block content %}parent{% endblock %})`,
+		"child.jinja":   `{% extends "parent.jinja" %}{% block content %}{{ Title }}{% endblock %}`,
+		"escape.jinja":  `{% autoescape false %}{% include "value.jinja" %}{% endautoescape %}{% include "value.jinja" %}`,
+		"dynamic.jinja": `{% include Name ~ ".jinja" with context %}`,
+		"extends.jinja": `{% include "child.jinja" %}`,
+		"shared.jinja":  `{% include "set.jinja" %}{{ Title }}`,
+		"ignore.jinja":  `[{% include "missing.jinja" ignore missing without context %}]`,
+		"loop.jinja":    `{% for Title in Items %}{% include "value.jinja" %}{% endfor %}`,
+		"unknown.jinja": `{% include Name ~ ".jinja" %}`,
+		"failing.jinja": `{% include missing() ignore missing %}`,
+	})
+	engine := New(dir, ".jinja")
+	require.NoError(t, engine.Load())
+
+	for name, expected := range map[string]string{
+		"escape":  "<b>&lt;b&gt;",
+		"dynamic": "&lt;b&gt;",
+		"extends": "(&lt;b&gt;)",
+		"shared":  "changed",
+		"ignore":  "[]",
+		"loop":    "12",
+	} {
+		binding := map[string]any{"Title": "<b>", "Name": "value", "Items": []int{1, 2}}
+		require.Equal(t, expected, render(t, engine, name, binding), name)
+	}
+
+	var buf bytes.Buffer
+	require.ErrorContains(t, engine.Render(&buf, "unknown", map[string]any{"Name": "nope"}), "nope.jinja does not exist")
+	require.ErrorContains(t, engine.Render(&buf, "failing", nil), "not callable")
+	require.Empty(t, buf.String())
+}
+
+func Test_Include_Malformed_FailsLoad(t *testing.T) {
+	t.Parallel()
+	for _, args := range []string{``, `"a.jinja" ignore`, `"a.jinja" with`, `"a.jinja" "b.jinja"`} {
+		dir := writeViews(t, map[string]string{"page.jinja": `{% include ` + args + ` %}`})
+		require.Error(t, New(dir, ".jinja").Load(), args)
+	}
 }
 
 func Test_Extends_Missing_FailsLoad(t *testing.T) {
@@ -443,6 +512,17 @@ func Benchmark_Jinja(b *testing.B) {
 			buf.Reset()
 			//nolint:errcheck // Return value not needed for benchmark
 			_ = engine.Render(&buf, "simple", map[string]any{"Title": helloWorld})
+		}
+	})
+
+	b.Run("simple_named_map", func(bb *testing.B) {
+		bb.ReportAllocs()
+		var buf bytes.Buffer
+		binding := customMap{"Title": helloWorld, "a": 1, "b": 2, "c": 3, "d": 4, "e": 5}
+		for bb.Loop() {
+			buf.Reset()
+			//nolint:errcheck // Return value not needed for benchmark
+			_ = engine.Render(&buf, "simple", binding)
 		}
 	})
 
