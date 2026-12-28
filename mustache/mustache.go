@@ -185,7 +185,13 @@ func (e *Engine) collect(fs http.FileSystem, directory string) ([]source, error)
 		}
 		return sources, nil
 	}
-	if err := filepath.Walk(directory, walkFn); err != nil {
+
+	root := directory
+	if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Walk follows a symlink only if the path ends in a separator.
+		root += string(filepath.Separator)
+	}
+	if err := filepath.Walk(root, walkFn); err != nil {
 		return nil, err
 	}
 	return sources, nil

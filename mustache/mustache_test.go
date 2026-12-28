@@ -242,6 +242,23 @@ func Test_Load_PartialThroughSymlink(t *testing.T) {
 	require.NotContains(t, err.Error(), marker)
 }
 
+func Test_Load_SymlinkedDirectory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	require.NoError(t, os.Mkdir(release, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(release, "index.mustache"), []byte(`ok`), 0o600))
+
+	views := filepath.Join(dir, "views")
+	if err := os.Symlink(release, views); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, New(views, ".mustache").Render(&buf, "index", nil))
+	require.Equal(t, "ok", buf.String())
+}
+
 func Test_Layout(t *testing.T) {
 	t.Parallel()
 	engine := New("./views", ".mustache")
