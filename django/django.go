@@ -1,6 +1,7 @@
 package django
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log"
@@ -61,6 +62,48 @@ func NewPathForwardingFileSystem(fs http.FileSystem, directory, extension string
 	return engine
 }
 
+// fileSystemLoader resolves the templates that include, extends and the other
+// file tags name. pongo2's own http.FileSystem loader never closes what it opens.
+type fileSystemLoader struct {
+	fs      http.FileSystem
+	baseDir string
+}
+
+// Abs returns name as is: names are relative to the base directory.
+func (*fileSystemLoader) Abs(_, name string) string {
+	return name
+}
+
+// Get reads the named template.
+func (l *fileSystemLoader) Get(name string) (io.Reader, error) {
+	if l.baseDir != "" {
+		name = l.baseDir + "/" + name
+	}
+	buf, err := core.ReadFile(name, l.fs)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.NewReader(buf), nil
+}
+
+// newLoader creates the loader for the engine's directory or file system.
+func (e *Engine) newLoader() (pongo2.TemplateLoader, error) {
+	if e.FileSystem == nil {
+		loader, err := pongo2.NewLocalFileSystemLoader(e.Directory)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open template directory: %w", err)
+		}
+		return loader, nil
+	}
+
+	loader := &fileSystemLoader{fs: e.FileSystem}
+	// The root needs no prefix, and fs.FS rejects names like "//index" and "./index".
+	if e.forwardPath && e.Directory != "/" && e.Directory != "." {
+		loader.baseDir = e.Directory
+	}
+	return loader, nil
+}
+
 // Load parses the templates to the engine.
 func (e *Engine) Load() error {
 	// race safe
@@ -68,25 +111,19 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = make(map[string]*pongo2.Template)
-	baseDir := e.Directory
-	var pongoloader pongo2.TemplateLoader
 
-	if e.FileSystem != nil {
-		// ensures creation of httpFileSystemLoader only when filesystem is defined
-		if e.forwardPath {
-			pongoloader = pongo2.MustNewHttpFileSystemLoader(e.FileSystem, baseDir)
-		} else {
-			pongoloader = pongo2.MustNewHttpFileSystemLoader(e.FileSystem, "")
-		}
-	} else {
-		pongoloader = pongo2.MustNewLocalFileSystemLoader(baseDir)
+	pongoloader, err := e.newLoader()
+	if err != nil {
+		return err
 	}
 
 	// New pongo2 defaultset
 	pongoset := pongo2.NewSet("default", pongoloader)
 	// Set template settings
 	pongoset.Globals.Update(e.Funcmap)
+
+	// Built aside, so a load that fails leaves the previous templates in place.
+	templates := make(map[string]*pongo2.Template)
 
 	// Loop trough each Directory and register template files
 	walkFn := func(path string, info os.FileInfo, err error) error {
@@ -123,7 +160,7 @@ func (e *Engine) Load() error {
 		if err != nil {
 			return err
 		}
-		e.Templates[name] = tmpl
+		templates[name] = tmpl
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
@@ -131,20 +168,27 @@ func (e *Engine) Load() error {
 		return err
 	}
 
-	var err error
 	if e.FileSystem != nil {
 		err = core.Walk(e.FileSystem, e.Directory, walkFn)
 	} else {
-		err = filepath.Walk(e.Directory, walkFn)
+		root := e.Directory
+		if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// Walk follows a symlink only if the path ends in a separator.
+			root += string(filepath.Separator)
+		}
+		err = filepath.Walk(root, walkFn)
 	}
 	if err != nil {
 		return err
 	}
 
+	e.Templates = templates
 	// A load that failed leaves Loaded unset, so the next render retries.
 	e.Loaded = true
 	return nil
 }
+
+var contextType = reflect.TypeFor[pongo2.Context]()
 
 // getPongoBinding creates a pongo2.Context containing
 // only valid identifiers from a binding interface.
@@ -152,6 +196,8 @@ func (e *Engine) Load() error {
 // It supports the following types:
 // - pongo2.Context
 // - map[string]interface{}
+// - any other map with string keys, such as fiber.Map
+// - a pointer to one of these
 // It returns nil if the binding is not one of the supported types.
 //
 // The result may alias binding - pongo2 copies before executing, never writes back.
@@ -168,8 +214,18 @@ func getPongoBinding(binding any) pongo2.Context {
 	}
 
 	value := reflect.ValueOf(binding)
+	if value.Kind() == reflect.Pointer {
+		value = value.Elem()
+	}
 	if value.Kind() != reflect.Map || value.IsNil() {
 		return nil
+	}
+
+	// fiber.Map and other named map[string]any types convert without copying.
+	if value.CanConvert(contextType) {
+		if binds, ok := reflect.TypeAssert[pongo2.Context](value.Convert(contextType)); ok {
+			return sanitizePongoContext(binds)
+		}
 	}
 
 	if value.Type().Key().Kind() != reflect.String {
@@ -218,6 +274,9 @@ func copyValidPongoKeys(data map[string]any) pongo2.Context {
 //
 // Valid keys match the following regex: [a-zA-Z0-9_]+
 func isValidKey(key string) bool {
+	if key == "" {
+		return false
+	}
 	for _, ch := range key {
 		if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '_' {
 			return false
