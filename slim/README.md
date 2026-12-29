@@ -96,4 +96,4 @@ func main() {
 
 ## Partials
 
-`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the directory the app was in when it loaded the templates. Absolute names work too.
+`render` takes a file name with its extension. It is looked up below the views directory, or in the file system given to `NewFileSystem`, and then below the directory the app was in when it loaded the templates. Absolute names work too. go-slim drops their leading slash, so `render("srv/page.slim")` also finds `/srv/page.slim` if neither directory has the file. Do not build the name from user input.

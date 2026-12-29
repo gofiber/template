@@ -178,16 +178,19 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 func resolveBinding(binding any) any {
 	val := reflect.ValueOf(binding)
 	if val.Kind() == reflect.Pointer {
-		if val.IsNil() {
-			return nil
-		}
 		val = val.Elem()
-		binding = val.Interface()
+		if val.Kind() == reflect.Interface {
+			val = val.Elem()
+		}
+	}
+	if !val.IsValid() {
+		return nil
 	}
 	if val.Kind() != reflect.Struct {
-		return binding
+		return val.Interface()
 	}
 
+	// Not copied as a whole: a lock or what it guards may change meanwhile.
 	fields := make(map[string]any, val.NumField())
 	for field, value := range val.Fields() {
 		if field.IsExported() {

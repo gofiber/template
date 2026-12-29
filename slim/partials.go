@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	core "github.com/gofiber/template/v2"
 )
@@ -35,7 +36,7 @@ func (v viewFS) Open(name string) (fs.File, error) {
 		if err == nil {
 			return source{bytes.NewReader(buf)}, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		if !missing(err) {
 			return nil, withoutPath(name, err)
 		}
 	}
@@ -45,11 +46,17 @@ func (v viewFS) Open(name string) (fs.File, error) {
 		if err == nil {
 			return source{bytes.NewReader(buf)}, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		if !missing(err) {
 			return nil, withoutPath(name, err)
 		}
 	}
 	return nil, withoutPath(name, fs.ErrNotExist)
+}
+
+// missing reports whether err means that there is no such file, be it that a part of its
+// path is one, or that it is a directory.
+func missing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR)
 }
 
 // withoutPath leaves the server's path out: go-slim prints the error into the page.

@@ -387,10 +387,12 @@ func Test_Binding_Types(t *testing.T) {
 	engine := memViews(map[string]string{"child.slim": "h1 = Title\n", "layout.slim": "p = Title\n== embed\n"})
 	require.NoError(t, engine.Load())
 
+	var held any = user{Title: "x", secret: "y"}
 	for name, binding := range map[string]any{
-		"struct":         user{Title: "x", secret: "y"},
-		"struct pointer": &user{Title: "x", secret: "y"},
-		"map pointer":    &customMap{"Title": "x"},
+		"struct":            user{Title: "x", secret: "y"},
+		"struct pointer":    &user{Title: "x", secret: "y"},
+		"interface pointer": &held,
+		"map pointer":       &customMap{"Title": "x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -404,6 +406,30 @@ func Test_Binding_Types(t *testing.T) {
 		})
 	}
 	require.ErrorContains(t, engine.Render(io.Discard, "child", (*user)(nil)), "invalid token: Title")
+}
+
+// Only -race tells: a field that the template cannot see may change during a render.
+func Test_Binding_Unexported_Fields_Untouched(t *testing.T) {
+	t.Parallel()
+
+	type page struct {
+		Title string
+		views int
+	}
+	engine := memViews(map[string]string{"index.slim": "p = Title"})
+	require.NoError(t, engine.Load())
+
+	binding := &page{Title: "x"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		binding.views++
+	}()
+	var buf bytes.Buffer
+	require.NoError(t, engine.Render(&buf, "index", binding))
+	<-done
+	require.Equal(t, "<p>x</p>", trim(buf.String()))
+	require.Equal(t, 1, binding.views)
 }
 
 func Test_AddFunc_SlimFunc(t *testing.T) {
@@ -505,6 +531,36 @@ func Test_Include_Working_Directory(t *testing.T) {
 		var buf bytes.Buffer
 		require.NoError(t, engine.Render(&buf, name, nil))
 		require.Equal(t, "<div><p>"+want+"</p></div>", trim(buf.String()), name)
+	}
+}
+
+// Not parallel: it changes the working directory.
+func Test_Include_Not_A_File(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.MkdirAll("app/views", 0o750))
+	page := filepath.ToSlash(filepath.Join(dir, "app", "views", "part.slim"))
+	for name, body := range map[string]string{
+		"app/views/part.slim":     "p part",
+		"app/views/app":           "a file named like the first directory of the partial",
+		"app/views/relative.slim": `== render("app/views/part.slim")`,
+		"app/views/absolute.slim": `== render("` + page + `")`,
+	} {
+		require.NoError(t, os.WriteFile(name, []byte(body), 0o600))
+	}
+	// Among the views, a directory has the name of the partial.
+	require.NoError(t, os.Mkdir("app/views/shared", 0o750))
+	require.NoError(t, os.WriteFile("shared", []byte("p part"), 0o600))
+	require.NoError(t, os.WriteFile("app/views/directory.slim", []byte(`== render("shared")`), 0o600))
+	// Below the working directory, a file is where the absolute name has its first directory.
+	first, _, _ := strings.Cut(strings.TrimPrefix(page, "/"), "/")
+	require.NoError(t, os.WriteFile(first, nil, 0o600))
+
+	engine := New("./app/views", ".slim")
+	for _, name := range []string{"relative", "absolute", "directory"} {
+		var buf bytes.Buffer
+		require.NoError(t, engine.Render(&buf, name, nil))
+		require.Equal(t, "<div><p>part</p></div>", trim(buf.String()), name)
 	}
 }
 
