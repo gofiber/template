@@ -1,13 +1,13 @@
 package slim
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	core "github.com/gofiber/template/v2"
 	"github.com/mattn/go-slim"
@@ -56,7 +56,13 @@ func (e *Engine) Load() error {
 	defer e.Mutex.Unlock()
 
 	e.Loaded = false
-	e.Templates = make(map[string]*slim.Template)
+	// Published only once complete, so a failed reload keeps the previous set.
+	templates := make(map[string]*slim.Template)
+
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "" // partials resolve against whatever it is by then
+	}
 
 	// Loop trough each Directory and register template files
 	walkFn := func(path string, info os.FileInfo, err error) error {
@@ -84,7 +90,7 @@ func (e *Engine) Load() error {
 			return err
 		}
 		// Create new template associated with the current one
-		tmpl, err := slim.Parse(bytes.NewReader(buf))
+		tmpl, err := slim.ParseFS(viewFS{directory: e.Directory, workDir: workDir, files: e.FileSystem, template: buf}, "")
 		if err != nil {
 			return err
 		}
@@ -92,14 +98,17 @@ func (e *Engine) Load() error {
 		// Init func map
 		newFuncMap := make(slim.Funcs, len(e.Funcmap))
 		for key, val := range e.Funcmap {
-			slimFunc, ok := val.(slimFunc)
-			if !ok {
+			switch fn := val.(type) {
+			case slim.Func:
+				newFuncMap[key] = fn
+			case slimFunc:
+				newFuncMap[key] = fn
+			default:
 				panic("slim: function must be compatible with slim.Func type. Slim does not support other types")
 			}
-			newFuncMap[key] = slimFunc
 		}
 		tmpl.FuncMap(newFuncMap)
-		e.Templates[name] = tmpl
+		templates[name] = tmpl
 
 		if e.Verbose {
 			log.Printf("views: parsed template: %s\n", name)
@@ -107,17 +116,22 @@ func (e *Engine) Load() error {
 		return err
 	}
 
-	var err error
 	if e.FileSystem != nil {
 		err = core.Walk(e.FileSystem, e.Directory, walkFn)
 	} else {
-		err = filepath.Walk(e.Directory, walkFn)
+		root := e.Directory
+		if info, statErr := os.Lstat(root); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// Walk follows a symlink only if the path ends in a separator.
+			root += string(filepath.Separator)
+		}
+		err = filepath.Walk(root, walkFn)
 	}
 	if err != nil {
 		return err
 	}
 
 	// A load that failed leaves Loaded unset, so the next render retries.
+	e.Templates = templates
 	e.Loaded = true
 	return nil
 }
@@ -139,6 +153,7 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 	if tmpl == nil {
 		return fmt.Errorf("render: template %s does not exist", name)
 	}
+	binding = resolveBinding(binding)
 
 	if len(layout) > 0 && layout[0] != "" {
 		buf := bytebufferpool.Get()
@@ -156,4 +171,31 @@ func (e *Engine) Render(out io.Writer, name string, binding any, layout ...strin
 		return lay.Execute(out, bind)
 	}
 	return tmpl.Execute(out, binding)
+}
+
+// resolveBinding follows a pointer and turns a struct into a map of its exported
+// fields: go-slim ignores the former and panics on unexported fields.
+func resolveBinding(binding any) any {
+	val := reflect.ValueOf(binding)
+	if val.Kind() == reflect.Pointer {
+		val = val.Elem()
+		if val.Kind() == reflect.Interface {
+			val = val.Elem()
+		}
+	}
+	if !val.IsValid() {
+		return nil
+	}
+	if val.Kind() != reflect.Struct {
+		return val.Interface()
+	}
+
+	// Not copied as a whole: a lock or what it guards may change meanwhile.
+	fields := make(map[string]any, val.NumField())
+	for field, value := range val.Fields() {
+		if field.IsExported() {
+			fields[field.Name] = value.Interface()
+		}
+	}
+	return fields
 }
