@@ -553,8 +553,11 @@ func Test_Include_Not_A_File(t *testing.T) {
 	require.NoError(t, os.WriteFile("shared", []byte("p part"), 0o600))
 	require.NoError(t, os.WriteFile("app/views/directory.slim", []byte(`== render("shared")`), 0o600))
 	// Below the working directory, a file is where the absolute name has its first directory.
-	first, _, _ := strings.Cut(strings.TrimPrefix(page, "/"), "/")
-	require.NoError(t, os.WriteFile(first, nil, 0o600))
+	// On Windows it starts with the drive, which can't be a file name.
+	if filepath.VolumeName(dir) == "" {
+		first, _, _ := strings.Cut(strings.TrimPrefix(page, "/"), "/")
+		require.NoError(t, os.WriteFile(first, nil, 0o600))
+	}
 
 	engine := New("./app/views", ".slim")
 	for _, name := range []string{"relative", "absolute", "directory"} {
@@ -562,6 +565,12 @@ func Test_Include_Not_A_File(t *testing.T) {
 		require.NoError(t, engine.Render(&buf, name, nil))
 		require.Equal(t, "<div><p>part</p></div>", trim(buf.String()), name)
 	}
+
+	// Each file system has an error of its own for reading a directory.
+	var buf bytes.Buffer
+	engine = memViews(map[string]string{"index.slim": `== render("shared")`, "shared/other.txt": ""})
+	require.NoError(t, engine.Render(&buf, "index", nil))
+	require.Equal(t, "<div><p>part</p></div>", trim(buf.String()))
 }
 
 // deniedFS refuses to open one file, like a file without read permission.

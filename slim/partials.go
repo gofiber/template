@@ -32,11 +32,12 @@ func (v viewFS) Open(name string) (fs.File, error) {
 		if v.files == nil {
 			view = v.abs(view)
 		}
-		buf, err := core.ReadFile(filepath.ToSlash(view), v.files)
+		view = filepath.ToSlash(view)
+		buf, err := core.ReadFile(view, v.files)
 		if err == nil {
 			return source{bytes.NewReader(buf)}, nil
 		}
-		if !missing(err) {
+		if !missing(err) && !isDir(view, v.files) {
 			return nil, withoutPath(name, err)
 		}
 	}
@@ -46,17 +47,34 @@ func (v viewFS) Open(name string) (fs.File, error) {
 		if err == nil {
 			return source{bytes.NewReader(buf)}, nil
 		}
-		if !missing(err) {
+		if !missing(err) && !isDir(file, nil) {
 			return nil, withoutPath(name, err)
 		}
 	}
 	return nil, withoutPath(name, fs.ErrNotExist)
 }
 
-// missing reports whether err means that there is no such file, be it that a part of its
-// path is one, or that it is a directory.
+// missing reports whether err means that there is no such file, or that a part of its
+// path is one.
 func missing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.EISDIR)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// isDir is asked after a failed read, whose error differs by platform and file system.
+func isDir(name string, files http.FileSystem) bool {
+	var info fs.FileInfo
+	var err error
+	if files == nil {
+		info, err = os.Stat(name)
+	} else {
+		var file http.File
+		if file, err = files.Open(name); err != nil {
+			return false
+		}
+		defer file.Close() //nolint:errcheck // Nothing was written
+		info, err = file.Stat()
+	}
+	return err == nil && info.IsDir()
 }
 
 // withoutPath leaves the server's path out: go-slim prints the error into the page.
