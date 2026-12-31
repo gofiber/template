@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/CloudyKit/jet/v6 v6.3.3
 	github.com/gofiber/template/v2 v2.2.2
-	github.com/gofiber/utils/v2 v2.7.0
+	github.com/gofiber/utils/v2 v2.8.0
 	github.com/stretchr/testify v1.12.1
 )
 
